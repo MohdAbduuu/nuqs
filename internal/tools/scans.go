@@ -482,6 +482,9 @@ func (m *Scans) StopAll() {
 // Delete removes a finished, stopped or failed scan from the store and memory.
 // Running scans cannot be deleted until they stop or finish.
 func (m *Scans) Delete(id string) error {
+	if m.Store == nil {
+		return ErrNotFound
+	}
 	m.mu.Lock()
 	for _, e := range m.list {
 		if e.scan.ID == id {
@@ -494,38 +497,23 @@ func (m *Scans) Delete(id string) error {
 	}
 	m.mu.Unlock()
 
-	if m.Store != nil {
-		n, err := strconv.ParseInt(id, 10, 64)
-		if err != nil || n < 1 {
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n < 1 {
+		return ErrNotFound
+	}
+	if err := m.Store.Delete(n); err != nil {
+		switch {
+		case errors.Is(err, store.ErrRunning):
+			return ErrRunning
+		case errors.Is(err, store.ErrNotFound):
+			m.drop(id)
 			return ErrNotFound
-		}
-		if err := m.Store.Delete(n); err != nil {
-			switch {
-			case errors.Is(err, store.ErrRunning):
-				return ErrRunning
-			case errors.Is(err, store.ErrNotFound):
-				m.drop(id)
-				return ErrNotFound
-			default:
-				return fmt.Errorf("delete scan %s: %w", id, err)
-			}
-		}
-		m.drop(id)
-		return nil
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for i, e := range m.list {
-		if e.scan.ID == id {
-			if e.scan.Status == ScanRunning {
-				return ErrRunning
-			}
-			m.list = append(m.list[:i], m.list[i+1:]...)
-			return nil
+		default:
+			return fmt.Errorf("delete scan %s: %w", id, err)
 		}
 	}
-	return ErrNotFound
+	m.drop(id)
+	return nil
 }
 
 func (m *Scans) drop(id string) {

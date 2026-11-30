@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -519,5 +520,80 @@ func TestWebAuthMoreEdgeCases(t *testing.T) {
 	}, nil)
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "expired") {
 		t.Errorf("expired reset code = %d, body: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestScanDeleteButtonRBAC(t *testing.T) {
+	h, authSvc, setupCode := newAuthedWeb(t)
+	h.Scans.Store = authSvc.Store
+
+	// Set up admin "alice" and regular user "bob".
+	w := postForm(h, "/setup", url.Values{
+		"code": {setupCode}, "username": {"alice"}, "password": {"alice-secret-123"}, "confirm": {"alice-secret-123"},
+	}, nil)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("POST /setup: %d %s", w.Code, w.Body.String())
+	}
+	adminCookies := resultCookies(w)
+
+	if _, invite, err := authSvc.CreateUser("bob", store.RoleUser); err != nil {
+		t.Fatal(err)
+	} else if _, _, err := authSvc.CompletePasswordReset("127.0.0.1", "bob", invite.Code, "bob-secret-1234"); err != nil {
+		t.Fatal(err)
+	}
+	w = postForm(h, "/login", url.Values{"username": {"bob"}, "password": {"bob-secret-1234"}}, nil)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("bob login: %d %s", w.Code, w.Body.String())
+	}
+	userCookies := resultCookies(w)
+
+	startAndFinish := func(startedBy string) string {
+		s, err := h.Scans.Start(tools.NewScan{Name: "by-" + startedBy, Kind: "full", StartedBy: startedBy, Settings: tools.ScanRequest{Target: "127.0.0.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 500 {
+			if got, _ := h.Scans.Get(s.ID); got.Status != tools.ScanRunning {
+				return got.ID
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("scan %s never finished", s.ID)
+		return ""
+	}
+	aliceID := startAndFinish("alice")
+	bobID := startAndFinish("bob")
+
+	cliRun := store.Run{Name: "from-cli", Kind: "cli", Targets: []string{"127.0.0.1"}, Status: store.Completed, Started: time.Now()}
+	if err := authSvc.Store.Save(&cliRun); err != nil {
+		t.Fatal(err)
+	}
+	cliID := strconv.FormatInt(cliRun.ID, 10)
+
+	// Admin sees the delete button and dialog on all finished scans.
+	for _, id := range []string{aliceID, bobID, cliID} {
+		rec := getWithCookies(h, "/scans/"+id, adminCookies)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("admin GET /scans/%s: %d", id, rec.Code)
+		}
+		mustContain(t, "admin scan "+id, rec.Body.String(), `id="deleteScan"`, `id="deleteScanDialog"`)
+	}
+
+	// Regular user sees delete on own scan only, hidden on alice's and CLI scans.
+	bobOwn := getWithCookies(h, "/scans/"+bobID, userCookies)
+	if bobOwn.Code != http.StatusOK {
+		t.Fatalf("bob GET /scans/%s: %d", bobID, bobOwn.Code)
+	}
+	mustContain(t, "bob own scan", bobOwn.Body.String(), `id="deleteScan"`, `id="deleteScanDialog"`)
+
+	for _, id := range []string{aliceID, cliID} {
+		rec := getWithCookies(h, "/scans/"+id, userCookies)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("bob GET /scans/%s: %d", id, rec.Code)
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, `id="deleteScan"`) || strings.Contains(body, `id="deleteScanDialog"`) {
+			t.Errorf("regular user should not see delete button/dialog on scan %s", id)
+		}
 	}
 }

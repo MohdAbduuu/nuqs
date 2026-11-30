@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nuqs-org/nuqs/internal/auth"
@@ -234,13 +235,26 @@ func (h *Handler) deleteScan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Open the scan page on this server.", http.StatusForbidden)
 		return
 	}
+	id := r.PathValue("id")
 	if h.Auth != nil {
-		if _, ok := auth.PrincipalFromContext(r.Context()); !ok {
+		p, ok := auth.PrincipalFromContext(r.Context())
+		if !ok {
 			http.Error(w, auth.ErrUnauthorized.Error(), http.StatusUnauthorized)
 			return
 		}
+		if !p.IsAdmin() {
+			s, ok := h.Scans.Get(id)
+			if !ok {
+				http.Error(w, "No scan with that ID.", http.StatusNotFound)
+				return
+			}
+			if s.StartedBy == "" || !strings.EqualFold(s.StartedBy, p.Username) {
+				http.Error(w, auth.ErrForbidden.Error(), http.StatusForbidden)
+				return
+			}
+		}
 	}
-	err := h.Scans.Delete(r.PathValue("id"))
+	err := h.Scans.Delete(id)
 	switch {
 	case errors.Is(err, tools.ErrNotFound):
 		http.Error(w, "No scan with that ID.", http.StatusNotFound)

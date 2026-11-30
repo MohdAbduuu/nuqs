@@ -556,6 +556,7 @@ type scanData struct {
 	Tab        string // "hosts", "vulns" or "fixes"
 	Label      string
 	Class      string
+	CanDelete  bool
 	Counts     sevCounts
 	Donut      template.CSS
 	Hosts      []hostRow
@@ -567,13 +568,27 @@ type scanData struct {
 	Details    []detail
 }
 
+func (h *Handler) canDeleteScan(r *http.Request, s tools.Scan) bool {
+	if s.Status == tools.ScanRunning {
+		return false
+	}
+	if h.Auth == nil {
+		return true
+	}
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		return false
+	}
+	return p.IsAdmin() || (s.StartedBy != "" && strings.EqualFold(s.StartedBy, p.Username))
+}
+
 func (h *Handler) scanPage(w http.ResponseWriter, r *http.Request) {
 	s, ok := h.Scans.Get(r.PathValue("id"))
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	data := scanData{Scan: s, Tab: "hosts", Label: statusLabel(s), Class: statusClass(s), Counts: countOf(s.Report)}
+	data := scanData{Scan: s, Tab: "hosts", Label: statusLabel(s), Class: statusClass(s), CanDelete: h.canDeleteScan(r, s), Counts: countOf(s.Report)}
 	query := r.URL.Query()
 	if query.Get("tab") == "vulns" {
 		data.Tab = "vulns"

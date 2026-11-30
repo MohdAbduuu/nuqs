@@ -404,26 +404,10 @@ func TestDeleteScan(t *testing.T) {
 		}
 	})
 
-	t.Run("in memory", func(t *testing.T) {
-		release := make(chan struct{})
-		m := &Scans{Service: newTestService(&blockingRunner{release: release, xml: []byte(telnetXML)})}
-		s, err := m.Start(NewScan{Kind: "quick", Settings: ScanRequest{Target: "127.0.0.1"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := m.Delete(s.ID); err != ErrRunning {
-			t.Fatalf("delete running in-memory scan: got %v, want ErrRunning", err)
-		}
-		close(release)
-		waitFor(t, m, s.ID, finished)
-		if err := m.Delete(s.ID); err != nil {
-			t.Fatalf("delete finished in-memory scan: %v", err)
-		}
-		if _, ok := m.Get(s.ID); ok {
-			t.Error("deleted in-memory scan still present")
-		}
-		if err := m.Delete(s.ID); err != ErrNotFound {
-			t.Errorf("delete twice: got %v, want ErrNotFound", err)
+	t.Run("without store", func(t *testing.T) {
+		m := &Scans{Service: newTestService(&fakeRunner{xml: []byte(telnetXML)})}
+		if err := m.Delete("1"); err != ErrNotFound {
+			t.Errorf("delete without store: got %v, want ErrNotFound", err)
 		}
 	})
 }

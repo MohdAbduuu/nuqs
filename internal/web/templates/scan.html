@@ -1,5 +1,5 @@
 <!-- One scan: hosts and vulnerabilities tabs, with scan details and the severity ring on the side. -->
-{{define "actions"}}{{with .Data}}{{if eq .Status "running"}}<button type="button" id="stopScan" aria-keyshortcuts="Escape" title="Stop scan (Esc)" data-id="{{.ID}}">Stop</button>{{else}}{{if .Report}}<details class="exportMenu"><summary>Export</summary><div><a href="/api/scans/{{.ID}}/report" download>JSON</a><a href="/api/scans/{{.ID}}/report/html" download>HTML</a><a href="/scans/{{.ID}}/report/print" target="_blank" rel="noopener">PDF</a><a href="/api/scans/{{.ID}}/report/csv" download>CSV</a></div></details>{{end}}<button type="button" id="deleteScan" class="dangerButton" data-id="{{.ID}}">Delete</button>{{end}}<a class="button primary" href="/scans/new">New scan</a>{{end}}{{end}}
+{{define "actions"}}{{with .Data}}{{if eq .Status "running"}}<button type="button" id="stopScan" aria-keyshortcuts="Escape" title="Stop scan (Esc)" data-id="{{.ID}}">Stop</button>{{else}}{{if .Report}}<details class="exportMenu"><summary>Export</summary><div><a href="/api/scans/{{.ID}}/report" download>JSON</a><a href="/api/scans/{{.ID}}/report/html" download>HTML</a><a href="/scans/{{.ID}}/report/print" target="_blank" rel="noopener">PDF</a><a href="/api/scans/{{.ID}}/report/csv" download>CSV</a></div></details>{{end}}{{if .CanDelete}}<button type="button" id="deleteScan" class="dangerButton" data-id="{{.ID}}">Delete</button>{{end}}{{end}}<a class="button primary" href="/scans/new">New scan</a>{{end}}{{end}}
 {{define "content"}}{{with .Data}}
 <section class="page" {{if eq .Status "running"}}data-watch="{{.ID}}"{{end}}>
   <div class="pageHead">
@@ -29,6 +29,7 @@
     </div>
   </div>
   {{else}}
+  {{if .CanDelete}}
   <dialog id="deleteScanDialog" aria-labelledby="deleteScanTitle" aria-describedby="deleteScanDescription">
     <h2 id="deleteScanTitle">Delete this scan?</h2>
     <p id="deleteScanDescription">This removes "{{.Name}}" along with its hosts, findings and errors. You can't undo this.</p>
@@ -38,6 +39,7 @@
       <button type="button" class="danger" id="confirmDeleteScan">Delete scan</button>
     </div>
   </dialog>
+  {{end}}
   {{if eq .Status "failed"}}
   <div class="card errorCard" role="alert"><h2>The scan couldn't run</h2><p>{{.Error}}</p></div>
   {{end}}

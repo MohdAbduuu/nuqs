@@ -55,9 +55,10 @@ The main screen. Three tabs:
 A short **since last scan** line at the top: "2 new, 3 fixed, 10 still open".
 
 Finished scans can be exported as JSON, a self-contained printable HTML report,
-PDF or spreadsheet-ready CSV. Any finished, stopped or failed scan can be removed
-with the **Delete** button and its confirmation dialog (running scans must be
-stopped first).
+PDF or spreadsheet-ready CSV. Admins and the user who started a scan can remove
+a finished, stopped or failed scan with the **Delete** button and its
+confirmation dialog (running scans must be stopped first, and the button is
+hidden for other users).
 
 ### Finding detail (W2)
 

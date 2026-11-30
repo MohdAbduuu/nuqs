@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nuqs-org/nuqs/internal/auth"
 	"github.com/nuqs-org/nuqs/internal/store"
@@ -44,6 +46,7 @@ func newAuthedScansHandler(t *testing.T) (*Handler, string, string) {
 	}
 
 	h := newScansHandler(t, &fakeRunner{xml: []byte(telnetHostXML)})
+	h.Scans.Store = st
 	h.Auth = authSvc
 	return h, adminTok, userTok
 }
@@ -97,7 +100,54 @@ func TestAPIRBACAndStartedBy(t *testing.T) {
 	}
 	waitDone(t, h, created.ID)
 	if w := doAuthed(h, http.MethodDelete, base+"/api/scans/"+created.ID, base, userTok, ""); w.Code != http.StatusNoContent {
-		t.Fatalf("user delete = %d %s", w.Code, w.Body.String())
+		t.Fatalf("user delete own scan = %d %s", w.Code, w.Body.String())
+	}
+
+	// Regular user cannot delete another user's scan or a CLI scan, admin can delete both.
+	w = doAuthed(h, http.MethodPost, base+"/api/scans", base, adminTok, scanBody)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("admin start = %d %s", w.Code, w.Body.String())
+	}
+	var adminScan ScanSummary
+	if err := json.Unmarshal(w.Body.Bytes(), &adminScan); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, h, adminScan.ID)
+	if w := doAuthed(h, http.MethodDelete, base+"/api/scans/"+adminScan.ID, base, userTok, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("user delete admin scan = %d, want 403", w.Code)
+	}
+	if w := doAuthed(h, http.MethodDelete, base+"/api/scans/999", base, userTok, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("user delete missing scan = %d, want 404", w.Code)
+	}
+	if w := doAuthed(h, http.MethodDelete, base+"/api/scans/"+adminScan.ID, base, adminTok, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("admin delete own scan = %d %s", w.Code, w.Body.String())
+	}
+
+	// CLI scan (StartedBy == ""): regular user is forbidden, admin succeeds.
+	cliRun := store.Run{Name: "from cli", Kind: "cli", Targets: []string{"127.0.0.1"}, Status: store.Completed, Started: time.Now()}
+	if err := h.Scans.Store.Save(&cliRun); err != nil {
+		t.Fatal(err)
+	}
+	cliID := strconv.FormatInt(cliRun.ID, 10)
+	if w := doAuthed(h, http.MethodDelete, base+"/api/scans/"+cliID, base, userTok, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("user delete CLI scan = %d, want 403", w.Code)
+	}
+	if w := doAuthed(h, http.MethodDelete, base+"/api/scans/"+cliID, base, adminTok, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("admin delete CLI scan = %d %s", w.Code, w.Body.String())
+	}
+
+	// Admin can delete a scan started by a regular user.
+	w = doAuthed(h, http.MethodPost, base+"/api/scans", base, userTok, scanBody)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("user second start = %d %s", w.Code, w.Body.String())
+	}
+	var bobScan ScanSummary
+	if err := json.Unmarshal(w.Body.Bytes(), &bobScan); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, h, bobScan.ID)
+	if w := doAuthed(h, http.MethodDelete, base+"/api/scans/"+bobScan.ID, base, adminTok, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("admin delete user scan = %d %s", w.Code, w.Body.String())
 	}
 
 	// Spoofing started_by in JSON is rejected by DisallowUnknownFields.
