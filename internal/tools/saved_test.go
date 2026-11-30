@@ -412,10 +412,10 @@ func TestDeleteScan(t *testing.T) {
 	})
 }
 
-func TestMaxSavedPrunesOldestScans(t *testing.T) {
-	t.Run("prunes oldest beyond MaxSaved and keeps running scans", func(t *testing.T) {
+func TestKeepSavedPrunesOldestScans(t *testing.T) {
+	t.Run("prunes oldest beyond KeepSaved and keeps running scans", func(t *testing.T) {
 		st := openStore(t, t.TempDir())
-		m := &Scans{Service: newTestService(&fakeRunner{xml: []byte(telnetXML)}), Store: st, Keep: 10, MaxSaved: 2}
+		m := &Scans{Service: newTestService(&fakeRunner{xml: []byte(telnetXML)}), Store: st, Keep: 10, KeepSaved: 2}
 		runOne := func(name string) Scan {
 			s, err := m.Start(NewScan{Name: name, Kind: "quick", Settings: ScanRequest{Target: "127.0.0.1"}})
 			if err != nil {
@@ -450,7 +450,7 @@ func TestMaxSavedPrunesOldestScans(t *testing.T) {
 
 	t.Run("zero keeps all", func(t *testing.T) {
 		st := openStore(t, t.TempDir())
-		m := &Scans{Service: newTestService(&fakeRunner{xml: []byte(telnetXML)}), Store: st, MaxSaved: 0}
+		m := &Scans{Service: newTestService(&fakeRunner{xml: []byte(telnetXML)}), Store: st, KeepSaved: 0}
 		for range 4 {
 			s, err := m.Start(NewScan{Kind: "quick", Settings: ScanRequest{Target: "127.0.0.1"}})
 			if err != nil {
@@ -460,7 +460,7 @@ func TestMaxSavedPrunesOldestScans(t *testing.T) {
 		}
 		runs, err := st.Runs(0)
 		if err != nil || len(runs) != 4 {
-			t.Fatalf("MaxSaved=0 should keep all 4 runs, got %d (%v)", len(runs), err)
+			t.Fatalf("KeepSaved=0 should keep all 4 runs, got %d (%v)", len(runs), err)
 		}
 	})
 }

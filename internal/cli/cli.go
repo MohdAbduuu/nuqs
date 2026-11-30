@@ -925,7 +925,7 @@ func (a *App) serve(ctx context.Context, args []string) int {
 		StartedAt:    time.Now(),
 		DataDir:      a.dataDir(),
 	}
-	scans := &tools.Scans{Service: svc, Store: st, MaxSaved: keep}
+	scans := &tools.Scans{Service: svc, Store: st, KeepSaved: keep}
 	if err := scans.Load(); err != nil {
 		fmt.Fprintln(a.Stderr, "error: loading saved scans:", err)
 		return ExitError
