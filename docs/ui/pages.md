@@ -23,7 +23,7 @@ Wireframes for each page are made in W1 and saved in `docs/ui/wireframes/`.
 
 The home page, like the scan list in other scanners:
 
-- Every scan: name, targets, type, status with the real time it took, and findings by severity
+- Every scan: name, targets, type, status with the real time it took, and findings by severity, sortable by any column (**Name**, **Type**, **Status**, **Results**, and **Started**, newest first by default)
 - A **New scan** button in the toolbar
 - With no scans yet, a **Scan 127.0.0.1** button that just starts one
 

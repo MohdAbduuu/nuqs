@@ -6,7 +6,7 @@
   {{if .Rows}}
   <div class="tableCard">
     <table class="list">
-      <thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Results</th><th>Started</th></tr></thead>
+      <thead><tr>{{range .Cols}}<th aria-sort="{{.Aria}}"><a class="sortLink{{if .Dir}} active {{.Dir}}{{end}}" href="{{.Href}}">{{.Label}}<span class="sortArrow" aria-hidden="true">{{if eq .Dir "asc"}}↑{{else if eq .Dir "desc"}}↓{{else}}↕{{end}}</span></a></th>{{end}}</tr></thead>
       <tbody>
       {{range .Rows}}<tr class="rowLink">
         <td><a href="/scans/{{.ID}}"><strong>{{.Name}}</strong></a><small>{{join .Targets ", "}}</small></td>

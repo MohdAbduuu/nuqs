@@ -21,6 +21,7 @@ import (
 	"github.com/nuqs-org/nuqs/internal/advisory"
 	"github.com/nuqs-org/nuqs/internal/check"
 	"github.com/nuqs-org/nuqs/internal/diff"
+	"github.com/nuqs-org/nuqs/internal/engine"
 	"github.com/nuqs-org/nuqs/internal/model"
 	"github.com/nuqs-org/nuqs/internal/nmap"
 	"github.com/nuqs-org/nuqs/internal/store"
@@ -736,4 +737,101 @@ func TestCVELibrary(t *testing.T) {
 	if shorten("short", 10) != "short" || shorten("one two three four", 9) != "one two…" || shorten("abcdefghijklmnop", 6) != "abcdef…" {
 		t.Error("shorten")
 	}
+}
+
+func TestScansPageSorting(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	t0 := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	save := func(name, kind, status string, started time.Time, findings ...model.Severity) {
+		var fs []model.Finding
+		for i, sev := range findings {
+			fs = append(fs, model.Finding{
+				ID:       model.FindingID("127.0.0.1", "c", i+1, "tcp"),
+				CheckID:  "telnet-open",
+				Title:    "Finding",
+				Severity: sev,
+				Host:     "127.0.0.1",
+				Port:     i + 1,
+				Protocol: "tcp",
+			})
+		}
+		r := store.Run{
+			Name:     name,
+			Kind:     kind,
+			Targets:  []string{"127.0.0.1"},
+			Status:   status,
+			Started:  started,
+			Finished: started.Add(time.Second),
+			Report:   &engine.Report{Targets: []string{"127.0.0.1"}, Hosts: []model.Host{{Address: "127.0.0.1"}}, Findings: fs},
+		}
+		if err := st.Save(&r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Three scans with distinct names, types, statuses, severities and timestamps.
+	save("Zebra", "quick", store.Completed, t0, model.Low)
+	save("alpha", "full", store.Failed, t0.Add(time.Minute), model.Critical)
+	save("Middle", "discover", store.Stopped, t0.Add(2*time.Minute))
+
+	h := newTestWeb(t, &fakeRunner{xml: scanXML})
+	h.Scans.Store = st
+
+	orderOf := func(body string, names ...string) {
+		t.Helper()
+		prev := -1
+		for _, name := range names {
+			idx := strings.Index(body, "<strong>"+name+"</strong>")
+			if idx < 0 {
+				t.Fatalf("missing scan %q in response", name)
+			}
+			if idx <= prev {
+				t.Fatalf("wrong order for %v in response", names)
+			}
+			prev = idx
+		}
+	}
+
+	// Default sort is Started descending (newest first).
+	_, body := get(t, h, "/scans")
+	mustContain(t, "default sort headers", body,
+		`aria-sort="descending"`,
+		`href="/scans?sort=started&amp;dir=asc"`,
+		`href="/scans?sort=name&amp;dir=asc"`,
+		`href="/scans?sort=type&amp;dir=asc"`,
+		`href="/scans?sort=status&amp;dir=asc"`,
+		`href="/scans?sort=results&amp;dir=desc"`,
+	)
+	orderOf(body, "Middle", "alpha", "Zebra")
+
+	// Started ascending (oldest first).
+	_, body = get(t, h, "/scans?sort=started&dir=asc")
+	mustContain(t, "started asc", body, `aria-sort="ascending"`, `href="/scans?sort=started&amp;dir=desc"`)
+	orderOf(body, "Zebra", "alpha", "Middle")
+
+	// Name ascending (case-insensitive) and descending.
+	_, body = get(t, h, "/scans?sort=name&dir=asc")
+	orderOf(body, "alpha", "Middle", "Zebra")
+	_, body = get(t, h, "/scans?sort=name&dir=desc")
+	orderOf(body, "Zebra", "Middle", "alpha")
+
+	// Type ascending: Full scan < Host discovery < Quick scan.
+	_, body = get(t, h, "/scans?sort=type&dir=asc")
+	orderOf(body, "alpha", "Middle", "Zebra")
+
+	// Status ascending: stopped < failed < completed.
+	_, body = get(t, h, "/scans?sort=status&dir=asc")
+	orderOf(body, "Middle", "alpha", "Zebra")
+
+	// Results descending: Critical > Low > 0 findings.
+	_, body = get(t, h, "/scans?sort=results&dir=desc")
+	orderOf(body, "alpha", "Zebra", "Middle")
+
+	// Invalid query params fall back safely to default Started desc.
+	_, body = get(t, h, "/scans?sort=bogus&dir=sideways")
+	orderOf(body, "Middle", "alpha", "Zebra")
 }

@@ -305,20 +305,171 @@ type scanRow struct {
 	Counts sevCounts
 }
 
+type scanSortCol struct {
+	Key   string // "name", "type", "status", "results", "started"
+	Label string
+	Href  string
+	Aria  string // "ascending", "descending" or "none"
+	Dir   string // "asc", "desc" or "" when inactive
+}
+
 type scansData struct {
 	Rows            []scanRow
 	Running         string // ID of the running scan, if any
+	Sort            string
+	Dir             string
+	Cols            []scanSortCol
 	SuggestedTarget string
 }
 
+func readScansSort(q url.Values) (col, dir string) {
+	switch q.Get("sort") {
+	case "name", "type", "status", "results", "started":
+		col = q.Get("sort")
+	default:
+		col = "started"
+	}
+	switch q.Get("dir") {
+	case "asc", "desc":
+		dir = q.Get("dir")
+	default:
+		dir = defaultScanSortDir(col)
+	}
+	return col, dir
+}
+
+func defaultScanSortDir(col string) string {
+	switch col {
+	case "results", "started":
+		return "desc"
+	default:
+		return "asc"
+	}
+}
+
+func buildScanSortCols(activeCol, activeDir string) []scanSortCol {
+	defs := []struct{ key, label string }{
+		{"name", "Name"},
+		{"type", "Type"},
+		{"status", "Status"},
+		{"results", "Results"},
+		{"started", "Started"},
+	}
+	cols := make([]scanSortCol, len(defs))
+	for i, d := range defs {
+		aria := "none"
+		dir := ""
+		nextDir := defaultScanSortDir(d.key)
+		if d.key == activeCol {
+			dir = activeDir
+			if activeDir == "asc" {
+				aria = "ascending"
+				nextDir = "desc"
+			} else {
+				aria = "descending"
+				nextDir = "asc"
+			}
+		}
+		cols[i] = scanSortCol{
+			Key:   d.key,
+			Label: d.label,
+			Href:  "/scans?sort=" + d.key + "&dir=" + nextDir,
+			Aria:  aria,
+			Dir:   dir,
+		}
+	}
+	return cols
+}
+
+func sortScanRows(rows []scanRow, col, dir string) {
+	slices.SortStableFunc(rows, func(a, b scanRow) int {
+		var c int
+		switch col {
+		case "name":
+			c = cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.Name, b.Name))
+		case "type":
+			c = cmp.Compare(strings.ToLower(a.KindName()), strings.ToLower(b.KindName()))
+		case "status":
+			c = cmp.Compare(scanStatusRank(a), scanStatusRank(b))
+		case "results":
+			c = compareScanResults(a, b)
+		default:
+			c = cmp.Compare(a.Started.UnixNano(), b.Started.UnixNano())
+		}
+		if dir == "desc" {
+			c = -c
+		}
+		return cmp.Or(c, cmp.Compare(b.Started.UnixNano(), a.Started.UnixNano()), compareScanID(b.ID, a.ID))
+	})
+}
+
+func scanStatusRank(r scanRow) int {
+	switch r.Status {
+	case tools.ScanRunning:
+		return 0
+	case tools.ScanStopped:
+		return 1
+	case tools.ScanFailed:
+		return 2
+	default:
+		if r.Class == "partial" {
+			return 3
+		}
+		return 4
+	}
+}
+
+func compareScanResults(a, b scanRow) int {
+	hasA := 1
+	if a.Status == tools.ScanRunning {
+		hasA = 0
+	}
+	hasB := 1
+	if b.Status == tools.ScanRunning {
+		hasB = 0
+	}
+	hostsA, hostsB := -1, -1
+	if a.Report != nil {
+		hostsA = len(a.Report.Hosts)
+	}
+	if b.Report != nil {
+		hostsB = len(b.Report.Hosts)
+	}
+	return cmp.Or(
+		cmp.Compare(hasA, hasB),
+		cmp.Compare(a.Counts.Critical, b.Counts.Critical),
+		cmp.Compare(a.Counts.High, b.Counts.High),
+		cmp.Compare(a.Counts.Medium, b.Counts.Medium),
+		cmp.Compare(a.Counts.Low, b.Counts.Low),
+		cmp.Compare(a.Counts.Info, b.Counts.Info),
+		cmp.Compare(hostsA, hostsB),
+	)
+}
+
+func compareScanID(a, b string) int {
+	na, errA := strconv.ParseInt(a, 10, 64)
+	nb, errB := strconv.ParseInt(b, 10, 64)
+	if errA == nil && errB == nil {
+		return cmp.Compare(na, nb)
+	}
+	return cmp.Compare(a, b)
+}
+
 func (h *Handler) scansPage(w http.ResponseWriter, r *http.Request) {
-	data := scansData{SuggestedTarget: suggestedTarget(h.Service.AllowedScope)}
+	sortCol, sortDir := readScansSort(r.URL.Query())
+	data := scansData{
+		Sort:            sortCol,
+		Dir:             sortDir,
+		Cols:            buildScanSortCols(sortCol, sortDir),
+		SuggestedTarget: suggestedTarget(h.Service.AllowedScope),
+	}
 	for _, s := range h.Scans.List() {
 		if s.Status == tools.ScanRunning {
 			data.Running = s.ID
 		}
 		data.Rows = append(data.Rows, scanRow{Scan: s, Label: statusLabel(s), Class: statusClass(s), Counts: countOf(s.Report)})
 	}
+	sortScanRows(data.Rows, sortCol, sortDir)
 	h.render(w, r, "scans.html", page{Title: "Scans", Nav: "scans", Crumbs: []crumb{{Label: "Scans"}}, Data: data})
 }
 
