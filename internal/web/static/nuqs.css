@@ -140,7 +140,7 @@ table.list {width:100%;border-collapse:collapse}
 .statusPill::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--sub)}
 .statusPill.completed::before {background:var(--ok)}
 .statusPill.running::before {background:var(--low);animation:pulse 1.2s ease-in-out infinite}
-.statusPill.stopped::before,.statusPill.partial::before {background:var(--medium)}
+.statusPill.stopped::before,.statusPill.paused::before,.statusPill.partial::before {background:var(--medium)}
 .statusPill.failed::before {background:var(--critical)}
 .bigStatus .statusPill {font-size:17px;font-weight:600}
 @keyframes pulse {50% {opacity:.35}}
@@ -259,6 +259,11 @@ dialog .formError {margin-top:10px}
 .logoutForm {display:flex;justify-content:flex-end}
 .dangerButton {color:var(--critical);border-color:color-mix(in srgb,var(--critical) 45%,var(--line))}
 .dangerButton:hover:enabled {background:color-mix(in srgb,var(--critical) 14%,transparent)}
+.scanSelectCol {width:36px;padding-right:0!important;text-align:center}
+.scanSelectCol input[type=checkbox] {width:15px;height:15px;margin:0;vertical-align:middle;accent-color:var(--accent);cursor:pointer}
+.scanActionsCol {width:1%;white-space:nowrap;text-align:right}
+.scanActions {display:inline-flex;align-items:center;justify-content:flex-end;gap:6px}
+.scanActions .iconButton {width:28px;height:28px}
 
 /* Standalone authentication screens (setup, login, password reset). */
 .authBody {height:auto;min-height:100%;display:grid;grid-template-rows:auto 1fr}
@@ -299,7 +304,9 @@ dialog .formError {margin-top:10px}
   .rail nav a {justify-content:center;padding:0}
   #accountButton {justify-content:center;padding:5px 0}
   .sevbar {min-width:56px;width:100%}
-  .list th:nth-child(n+4),.list td:nth-child(n+4) {display:none}
+  .list:not(.scansTable) th:nth-child(n+4),.list:not(.scansTable) td:nth-child(n+4) {display:none}
+  .scansTable:not(.hasSelect) :is(th,td):is(:nth-child(2),:nth-child(4),:nth-child(5)) {display:none}
+  .scansTable.hasSelect :is(th,td):is(:nth-child(3),:nth-child(5),:nth-child(6)) {display:none}
   .usersTable thead {display:none}
   .usersTable,.usersTable tbody,.usersTable tr,.usersTable td {display:block;width:100%}
   .usersTable tr {padding:14px 16px;border-bottom:.5px solid var(--rule);display:grid;gap:10px}

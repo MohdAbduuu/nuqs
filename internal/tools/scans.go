@@ -17,6 +17,7 @@ import (
 
 	"github.com/nuqs-org/nuqs/internal/diff"
 	"github.com/nuqs-org/nuqs/internal/engine"
+	"github.com/nuqs-org/nuqs/internal/hostinfo"
 	"github.com/nuqs-org/nuqs/internal/model"
 	"github.com/nuqs-org/nuqs/internal/progress"
 	"github.com/nuqs-org/nuqs/internal/store"
@@ -28,6 +29,7 @@ type ScanStatus string
 // Scan statuses.
 const (
 	ScanRunning   ScanStatus = "running"
+	ScanPaused    ScanStatus = "paused" // the user paused it, Report has what was found so far and it can resume
 	ScanCompleted ScanStatus = "completed"
 	ScanStopped   ScanStatus = "stopped" // the user stopped it, Report has what was found so far
 	ScanFailed    ScanStatus = "failed"  // it couldn't run at all, Error says why
@@ -42,6 +44,12 @@ var ErrNotFound = errors.New("no scan with that ID")
 
 // ErrRunning is returned when trying to delete a scan that is still running.
 var ErrRunning = errors.New("can't delete a scan that is still running, stop it first")
+
+// ErrNotRunning is returned when trying to pause or cancel a scan that is no longer running.
+var ErrNotRunning = errors.New("this scan is not running")
+
+// ErrNotPaused is returned when trying to resume a scan that is not paused.
+var ErrNotPaused = errors.New("this scan is not paused")
 
 // NewScan is what the user filled in on the new scan page.
 type NewScan struct {
@@ -123,10 +131,14 @@ type Scans struct {
 }
 
 type entry struct {
-	scan    Scan
-	tracker *progress.Tracker // the same estimate the CLI shows
-	cancel  context.CancelFunc
-	changed chan struct{} // closed and replaced on every change, so watchers wake up
+	scan      Scan
+	tracker   *progress.Tracker // the same estimate the CLI shows
+	cancel    context.CancelFunc
+	pause     bool            // true when Pause was called, so the run saves as paused instead of stopped
+	discard   bool            // true when Cancel was called, so the run is removed once it stops
+	completed map[string]bool // check keys finished so far, skipped on Resume
+	login     *hostinfo.Creds // kept only in memory for resuming an active server's logged-in scan
+	changed   chan struct{}   // closed and replaced on every change, so watchers wake up
 }
 
 // snapshot copies the scan with its progress worked out for now, since the
@@ -201,8 +213,10 @@ func (m *Scans) Start(in NewScan) (Scan, error) {
 			Phase:       "Starting Nmap",
 			Started:     started,
 		},
-		cancel:  cancel,
-		changed: make(chan struct{}),
+		cancel:    cancel,
+		completed: map[string]bool{},
+		login:     valid.Login,
+		changed:   make(chan struct{}),
 	}
 	e.tracker = progress.New(e.scan.Started)
 	if valid.PingOnly {
@@ -258,7 +272,9 @@ func (m *Scans) run(ctx context.Context, e *entry, valid ValidatedScan) {
 				if s.Report == nil {
 					s.Report = &engine.Report{Targets: s.Targets, Started: s.Started, Hosts: []model.Host{}, Findings: []model.Finding{}, Errors: []engine.CheckError{}}
 				}
-				s.Report.Hosts = append(s.Report.Hosts, ev.Discovered)
+				if !slices.ContainsFunc(s.Report.Hosts, func(h model.Host) bool { return h.Address == ev.Discovered.Address }) {
+					s.Report.Hosts = append(s.Report.Hosts, ev.Discovered)
+				}
 				s.HostsFound = len(s.Report.Hosts)
 			case engine.DiscoveryDone:
 				s.HostsFound = ev.Count
@@ -266,11 +282,19 @@ func (m *Scans) run(ctx context.Context, e *entry, valid ValidatedScan) {
 				s.ChecksTotal = ev.Count
 			case engine.CheckDone:
 				s.ChecksDone++
+				if !errors.Is(ev.Err, context.Canceled) && ev.Host != "" && ev.CheckID != "" {
+					if e.completed == nil {
+						e.completed = map[string]bool{}
+					}
+					e.completed[engine.CheckKey(ev.Host, ev.Port, ev.Protocol, ev.CheckID)] = true
+				}
 				if ev.Finding != nil {
 					if s.Report == nil {
 						s.Report = &engine.Report{Targets: s.Targets, Started: s.Started, Hosts: []model.Host{}, Findings: []model.Finding{}, Errors: []engine.CheckError{}}
 					}
-					s.Report.Findings = append(s.Report.Findings, *ev.Finding)
+					if !slices.ContainsFunc(s.Report.Findings, func(f model.Finding) bool { return f.ID == ev.Finding.ID }) {
+						s.Report.Findings = append(s.Report.Findings, *ev.Finding)
+					}
 				}
 			}
 		})
@@ -285,14 +309,45 @@ func (m *Scans) run(ctx context.Context, e *entry, valid ValidatedScan) {
 	// RunValidated returns, so nothing else changes the scan meanwhile.
 	m.mu.Lock()
 	done := e.scan
+	discard := e.discard
+	paused := e.pause
 	m.mu.Unlock()
+	if discard {
+		done.Finished = time.Now()
+		done.Report = nil
+		done.Phase, done.Remaining = "", ""
+		done.Status = ScanStopped
+		if m.Store != nil {
+			_ = m.save(done)
+			if n, parseErr := strconv.ParseInt(done.ID, 10, 64); parseErr == nil && n > 0 {
+				_ = m.Store.Delete(n)
+			}
+		}
+		m.mu.Lock()
+		e.scan = done
+		for i, item := range m.list {
+			if item == e {
+				m.list = append(m.list[:i], m.list[i+1:]...)
+				break
+			}
+		}
+		close(e.changed)
+		e.changed = make(chan struct{})
+		m.mu.Unlock()
+		return
+	}
 	done.Finished = time.Now()
 	done.Report = rep
 	done.Phase, done.Remaining = "", ""
-	if rep != nil {
+	if rep != nil && !paused {
 		done.Percent = 100
 	}
 	switch {
+	case ctx.Err() != nil && paused:
+		done.Status = ScanPaused
+		if rep != nil {
+			done.HostsFound = len(rep.Hosts)
+		}
 	case ctx.Err() != nil:
 		done.Status = ScanStopped
 	case rep == nil:
@@ -487,6 +542,185 @@ func (m *Scans) Stop(id string) error {
 	}
 	if _, _, ok := m.saved(id); ok {
 		return nil // a saved scan is already done
+	}
+	return ErrNotFound
+}
+
+// Pause stops a running scan and saves its checkpoint so it can be resumed later.
+func (m *Scans) Pause(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.list {
+		if e.scan.ID == id {
+			if e.scan.Status != ScanRunning {
+				return ErrNotRunning
+			}
+			e.pause = true
+			e.cancel()
+			return nil
+		}
+	}
+	if _, _, ok := m.saved(id); ok {
+		return ErrNotRunning
+	}
+	return ErrNotFound
+}
+
+// Resume continues a paused scan from its saved hosts and completed checks.
+func (m *Scans) Resume(id string) (Scan, error) {
+	_ = m.sync()
+
+	m.mu.Lock()
+	for _, item := range m.list {
+		if item.scan.Status == ScanRunning {
+			m.mu.Unlock()
+			return Scan{}, ErrBusy
+		}
+	}
+	var e *entry
+	for _, item := range m.list {
+		if item.scan.ID == id {
+			e = item
+			break
+		}
+	}
+	var snap Scan
+	var savedLogin *hostinfo.Creds
+	var completed map[string]bool
+	if e != nil {
+		snap = e.scan
+		savedLogin = e.login
+		completed = copyCheckSet(e.completed, e.scan.Report)
+	}
+	m.mu.Unlock()
+
+	if e == nil {
+		s, _, ok := m.saved(id)
+		if !ok {
+			return Scan{}, ErrNotFound
+		}
+		snap = s
+		completed = copyCheckSet(nil, s.Report)
+	}
+	if snap.Status != ScanPaused {
+		return Scan{}, ErrNotPaused
+	}
+
+	req := snap.Settings
+	if strings.TrimSpace(req.Target) == "" {
+		req.Target = strings.Join(snap.Targets, ",")
+	}
+	if savedLogin != nil {
+		req.SSHUser = savedLogin.User
+		req.SSHPassword = savedLogin.Password
+	} else {
+		req.SSHUser = ""
+		req.SSHPassword = ""
+	}
+	valid, err := m.Service.ValidateScan(req)
+	if err != nil {
+		return Scan{}, err
+	}
+	valid.Seed = cloneReport(snap.Report)
+	valid.CompletedChecks = completed
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, item := range m.list {
+		if item.scan.Status == ScanRunning {
+			return Scan{}, ErrBusy
+		}
+	}
+	if m.Store != nil {
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n < 1 {
+			return Scan{}, ErrNotFound
+		}
+		if err := m.Store.Reopen(n); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return Scan{}, ErrNotPaused
+			}
+			return Scan{}, fmt.Errorf("resume scan %s: %w", id, err)
+		}
+	}
+	if e == nil {
+		e = &entry{
+			scan:      snap,
+			completed: completed,
+			changed:   make(chan struct{}),
+		}
+		m.list = append([]*entry{e}, m.list...)
+		m.trim()
+	} else {
+		e.completed = completed
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.cancel = cancel
+	e.pause = false
+	e.discard = false
+	e.scan.Status = ScanRunning
+	e.scan.Finished = time.Time{}
+	e.scan.Error = ""
+	e.scan.Phase = "Resuming scan"
+	e.scan.Remaining = ""
+	e.tracker = progress.New(time.Now())
+	if valid.PingOnly {
+		e.tracker = progress.NewPingOnly(time.Now())
+	}
+	close(e.changed)
+	e.changed = make(chan struct{})
+	go m.run(ctx, e, valid)
+	return e.snapshot(), nil
+}
+
+func cloneReport(r *engine.Report) *engine.Report {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	out.Targets = slices.Clone(r.Targets)
+	out.Hosts = slices.Clone(r.Hosts)
+	out.Findings = slices.Clone(r.Findings)
+	out.Errors = slices.Clone(r.Errors)
+	return &out
+}
+
+func copyCheckSet(src map[string]bool, rep *engine.Report) map[string]bool {
+	out := make(map[string]bool, len(src))
+	for k, v := range src {
+		if v {
+			out[k] = true
+		}
+	}
+	// After a server restart, reconstruct completed checks that already
+	// produced a finding or error in the saved report.
+	if rep != nil {
+		for _, f := range rep.Findings {
+			if f.Host != "" && f.CheckID != "" && f.Port > 0 {
+				out[engine.CheckKey(f.Host, f.Port, f.Protocol, f.CheckID)] = true
+			}
+		}
+	}
+	return out
+}
+
+// Cancel stops a running scan and removes it from memory and the store instead
+// of keeping partial results.
+func (m *Scans) Cancel(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.list {
+		if e.scan.ID == id {
+			if e.scan.Status != ScanRunning {
+				return ErrNotRunning
+			}
+			e.discard = true
+			e.cancel()
+			return nil
+		}
+	}
+	if _, _, ok := m.saved(id); ok {
+		return ErrNotRunning
 	}
 	return ErrNotFound
 }

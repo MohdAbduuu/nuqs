@@ -304,14 +304,17 @@ func writeHTML(w http.ResponseWriter, body []byte) {
 
 type scanRow struct {
 	tools.Scan
-	Label  string // "Finished in 0.2s", "Scanning", "Stopped" and so on
-	Class  string // CSS class for the status dot
-	Counts sevCounts
+	Label     string // "Finished in 0.2s", "Scanning", "Stopped" and so on
+	Class     string // CSS class for the status dot
+	Counts    sevCounts
+	CanDelete bool
+	CanCancel bool
 }
 
 type scansData struct {
 	Rows            []scanRow
 	Running         string // ID of the running scan, if any
+	HasDeletable    bool
 	SuggestedTarget string
 }
 
@@ -321,7 +324,18 @@ func (h *Handler) scansPage(w http.ResponseWriter, r *http.Request) {
 		if s.Status == tools.ScanRunning {
 			data.Running = s.ID
 		}
-		data.Rows = append(data.Rows, scanRow{Scan: s, Label: statusLabel(s), Class: statusClass(s), Counts: countOf(s.Report)})
+		canDelete := h.canDeleteScan(r, s)
+		if canDelete {
+			data.HasDeletable = true
+		}
+		data.Rows = append(data.Rows, scanRow{
+			Scan:      s,
+			Label:     statusLabel(s),
+			Class:     statusClass(s),
+			Counts:    countOf(s.Report),
+			CanDelete: canDelete,
+			CanCancel: s.Status == tools.ScanRunning && h.canManageScan(r, s),
+		})
 	}
 	h.render(w, r, "scans.html", page{Title: "Scans", Nav: "scans", Crumbs: []crumb{{Label: "Scans"}}, Data: data})
 }
@@ -714,10 +728,7 @@ type scanData struct {
 	Details    []detail
 }
 
-func (h *Handler) canDeleteScan(r *http.Request, s tools.Scan) bool {
-	if s.Status == tools.ScanRunning {
-		return false
-	}
+func (h *Handler) canManageScan(r *http.Request, s tools.Scan) bool {
 	if h.Auth == nil {
 		return true
 	}
@@ -726,6 +737,13 @@ func (h *Handler) canDeleteScan(r *http.Request, s tools.Scan) bool {
 		return false
 	}
 	return p.IsAdmin() || (s.StartedBy != "" && strings.EqualFold(s.StartedBy, p.Username))
+}
+
+func (h *Handler) canDeleteScan(r *http.Request, s tools.Scan) bool {
+	if s.Status == tools.ScanRunning {
+		return false
+	}
+	return h.canManageScan(r, s)
 }
 
 func (h *Handler) scanPage(w http.ResponseWriter, r *http.Request) {
@@ -861,6 +879,8 @@ func statusLabel(s tools.Scan) string {
 	switch s.Status {
 	case tools.ScanRunning:
 		return fmt.Sprintf("Scanning · %d%%", int(s.Percent))
+	case tools.ScanPaused:
+		return "Paused after " + took
 	case tools.ScanStopped:
 		return "Stopped after " + took
 	case tools.ScanFailed:

@@ -198,10 +198,26 @@ func (s *Service) addCVEs(rep *engine.Report) {
 	if db == nil {
 		db = advisory.New() // distro feeds can still match without NVD data
 	}
-	rep.Findings = append(rep.Findings, db.Findings(rep.Hosts)...)
+	seenFinding := make(map[string]bool, len(rep.Findings))
+	for _, f := range rep.Findings {
+		seenFinding[f.ID] = true
+	}
+	appendFindings := func(items []model.Finding) {
+		for _, f := range items {
+			if !seenFinding[f.ID] {
+				seenFinding[f.ID] = true
+				rep.Findings = append(rep.Findings, f)
+			}
+		}
+	}
+	appendFindings(db.Findings(rep.Hosts))
 	pkgs, errs := s.packageFindings(db, rep.Hosts)
-	rep.Findings = append(rep.Findings, pkgs...)
-	rep.Errors = append(rep.Errors, errs...)
+	appendFindings(pkgs)
+	for _, ce := range errs {
+		if !slices.Contains(rep.Errors, ce) {
+			rep.Errors = append(rep.Errors, ce)
+		}
+	}
 	rep.Sort()
 }
 

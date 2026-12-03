@@ -79,6 +79,7 @@ type Event struct {
 	Host       string
 	Discovered model.Host
 	Port       int
+	Protocol   string
 	CheckID    string
 	Count      int
 	Err        error           // set on CheckDone when the check failed
@@ -104,6 +105,11 @@ type Report struct {
 	Errors   []CheckError    `json:"errors"`
 }
 
+// CheckKey uniquely identifies one check run on one host service.
+func CheckKey(host string, port int, protocol, checkID string) string {
+	return fmt.Sprintf("%s|%d/%s|%s", host, port, protocol, checkID)
+}
+
 // Engine holds the scan setup. The zero value is not usable, Scanner must be set.
 type Engine struct {
 	Scanner      HostScanner
@@ -111,6 +117,12 @@ type Engine struct {
 	Workers      int           // how many checks run at once, 0 means DefaultWorkers
 	CheckTimeout time.Duration // max time for one check, 0 means DefaultCheckTimeout
 	OnEvent      func(Event)   // optional, called one event at a time
+	// Seed optionally pre-populates the report with hosts, findings and errors
+	// from an earlier paused run.
+	Seed *Report
+	// CompletedChecks optionally lists checks (keyed by CheckKey) that already
+	// finished before a pause so they are skipped on resume.
+	CompletedChecks map[string]bool
 }
 
 type job struct {
@@ -131,6 +143,18 @@ func (e *Engine) Run(ctx context.Context, targets []string) (*Report, error) {
 	}
 
 	rep := &Report{Targets: targets, Started: time.Now(), Hosts: []model.Host{}, Findings: []model.Finding{}, Errors: []CheckError{}}
+	seenHosts := map[string]bool{}
+	if e.Seed != nil {
+		if !e.Seed.Started.IsZero() {
+			rep.Started = e.Seed.Started
+		}
+		rep.Hosts = slices.Clone(e.Seed.Hosts)
+		rep.Findings = slices.Clone(e.Seed.Findings)
+		rep.Errors = slices.Clone(e.Seed.Errors)
+		for _, h := range rep.Hosts {
+			seenHosts[h.Address] = true
+		}
+	}
 	var emitMu sync.Mutex
 	emit := func(ev Event) {
 		if e.OnEvent != nil {
@@ -140,11 +164,31 @@ func (e *Engine) Run(ctx context.Context, targets []string) (*Report, error) {
 		}
 	}
 
+	// If every target is an explicit IP that was already discovered before a
+	// pause, skip Nmap and only run the checks that haven't finished yet.
+	if allTargetsDiscovered(targets, seenHosts) {
+		emit(Event{Kind: DiscoveryDone, Count: len(rep.Hosts)})
+		jobs := e.jobsForHosts(rep.Hosts)
+		emit(Event{Kind: ChecksStarted, Count: len(jobs)})
+		var mu sync.Mutex
+		e.runJobs(ctx, jobs, func(j job, res *check.Result, err error) {
+			mu.Lock()
+			finding, recordErr := e.recordCheck(rep, j, res, err)
+			err = recordErr
+			mu.Unlock()
+			emit(Event{Kind: CheckDone, Host: j.t.Host, Port: j.t.Service.Port, Protocol: j.t.Service.Protocol, CheckID: j.c.Info().ID, Err: err, Finding: finding})
+		})
+		sortReport(rep)
+		rep.Finished = time.Now()
+		emit(Event{Kind: ScanDone, Count: len(rep.Findings)})
+		return rep, ctx.Err()
+	}
+
 	emit(Event{Kind: DiscoveryStarted})
 	var hosts []model.Host
 	var err error
 	if ss, ok := e.Scanner.(StreamingScanner); ok {
-		return e.runStreaming(ctx, targets, ss, rep, emit)
+		return e.runStreaming(ctx, targets, ss, rep, seenHosts, emit)
 	}
 	if ps, ok := e.Scanner.(ProgressScanner); ok && e.OnEvent != nil {
 		hosts, err = ps.ScanWithProgress(ctx, targets, func(p ScannerProgress) {
@@ -156,19 +200,15 @@ func (e *Engine) Run(ctx context.Context, targets []string) (*Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discovery failed: %w", err)
 	}
-	rep.Hosts = slices.Clone(hosts) // we sort it later, so never touch the scanner's slice
-	emit(Event{Kind: DiscoveryDone, Count: len(hosts)})
-
-	var jobs []job
 	for _, h := range hosts {
-		for _, svc := range h.Services {
-			for _, c := range e.Checks {
-				if check.Applies(c.Info(), svc) {
-					jobs = append(jobs, job{c: c, t: check.Target{Host: h.Address, Service: svc}})
-				}
-			}
+		if !seenHosts[h.Address] {
+			seenHosts[h.Address] = true
+			rep.Hosts = append(rep.Hosts, h)
 		}
 	}
+	emit(Event{Kind: DiscoveryDone, Count: len(rep.Hosts)})
+
+	jobs := e.jobsForHosts(rep.Hosts)
 	emit(Event{Kind: ChecksStarted, Count: len(jobs)})
 
 	var mu sync.Mutex
@@ -177,7 +217,7 @@ func (e *Engine) Run(ctx context.Context, targets []string) (*Report, error) {
 		finding, recordErr := e.recordCheck(rep, j, res, err)
 		err = recordErr
 		mu.Unlock()
-		emit(Event{Kind: CheckDone, Host: j.t.Host, Port: j.t.Service.Port, CheckID: j.c.Info().ID, Err: err, Finding: finding})
+		emit(Event{Kind: CheckDone, Host: j.t.Host, Port: j.t.Service.Port, Protocol: j.t.Service.Protocol, CheckID: j.c.Info().ID, Err: err, Finding: finding})
 	})
 
 	sortReport(rep)
@@ -186,9 +226,46 @@ func (e *Engine) Run(ctx context.Context, targets []string) (*Report, error) {
 	return rep, ctx.Err()
 }
 
-func (e *Engine) runStreaming(ctx context.Context, targets []string, scanner StreamingScanner, rep *Report, emit func(Event)) (*Report, error) {
+func allTargetsDiscovered(targets []string, seen map[string]bool) bool {
+	if len(targets) == 0 || len(seen) == 0 {
+		return false
+	}
+	for _, raw := range targets {
+		addr, err := netip.ParseAddr(raw)
+		if err != nil || !seen[addr.String()] {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) jobsForHost(h model.Host) []job {
+	var jobs []job
+	for _, svc := range h.Services {
+		for _, c := range e.Checks {
+			info := c.Info()
+			if !check.Applies(info, svc) {
+				continue
+			}
+			if e.CompletedChecks[CheckKey(h.Address, svc.Port, svc.Protocol, info.ID)] {
+				continue
+			}
+			jobs = append(jobs, job{c: c, t: check.Target{Host: h.Address, Service: svc}})
+		}
+	}
+	return jobs
+}
+
+func (e *Engine) jobsForHosts(hosts []model.Host) []job {
+	var jobs []job
+	for _, h := range hosts {
+		jobs = append(jobs, e.jobsForHost(h)...)
+	}
+	return jobs
+}
+
+func (e *Engine) runStreaming(ctx context.Context, targets []string, scanner StreamingScanner, rep *Report, seenHosts map[string]bool, emit func(Event)) (*Report, error) {
 	var mu sync.Mutex
-	var hosts []model.Host
 	checksStarted := 0
 	var wg sync.WaitGroup
 	queue := make(chan job)
@@ -197,22 +274,35 @@ func (e *Engine) runStreaming(ctx context.Context, targets []string, scanner Str
 		finding, recordErr := e.recordCheck(rep, j, res, err)
 		err = recordErr
 		mu.Unlock()
-		emit(Event{Kind: CheckDone, Host: j.t.Host, Port: j.t.Service.Port, CheckID: j.c.Info().ID, Err: err, Finding: finding})
+		emit(Event{Kind: CheckDone, Host: j.t.Host, Port: j.t.Service.Port, Protocol: j.t.Service.Protocol, CheckID: j.c.Info().ID, Err: err, Finding: finding})
 	})
+
+	// Run any unfinished checks on hosts already discovered before a pause.
+	if seedJobs := e.jobsForHosts(rep.Hosts); len(seedJobs) > 0 {
+		checksStarted += len(seedJobs)
+		emit(Event{Kind: ChecksStarted, Count: checksStarted})
+		for _, j := range seedJobs {
+			select {
+			case queue <- j:
+			case <-ctx.Done():
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+
 	err := scanner.StreamScan(ctx, targets, func(h model.Host) {
 		mu.Lock()
-		hosts = append(hosts, h)
+		if seenHosts[h.Address] {
+			mu.Unlock()
+			return
+		}
+		seenHosts[h.Address] = true
 		rep.Hosts = append(rep.Hosts, h)
 		mu.Unlock()
 		emit(Event{Kind: HostFound, Discovered: h})
-		var hostJobs []job
-		for _, svc := range h.Services {
-			for _, c := range e.Checks {
-				if check.Applies(c.Info(), svc) {
-					hostJobs = append(hostJobs, job{c: c, t: check.Target{Host: h.Address, Service: svc}})
-				}
-			}
-		}
+		hostJobs := e.jobsForHost(h)
 		if len(hostJobs) > 0 {
 			checksStarted += len(hostJobs)
 			emit(Event{Kind: ChecksStarted, Host: h.Address, Count: checksStarted})
@@ -226,7 +316,10 @@ func (e *Engine) runStreaming(ctx context.Context, targets []string, scanner Str
 		}
 	}, func(p ScannerProgress) { emit(Event{Kind: ScanProgress, Progress: p}) })
 	close(queue)
-	emit(Event{Kind: DiscoveryDone, Count: len(hosts)})
+	mu.Lock()
+	hostCount := len(rep.Hosts)
+	mu.Unlock()
+	emit(Event{Kind: DiscoveryDone, Count: hostCount})
 	wg.Wait()
 	if err != nil {
 		sortReport(rep)
@@ -258,7 +351,9 @@ func (e *Engine) recordCheck(rep *Report, j job, res *check.Result, err error) (
 		return nil, err
 	} else if res != nil {
 		finding := model.Finding{ID: model.FindingID(j.t.Host, in.ID, j.t.Service.Port, j.t.Service.Protocol), CheckID: in.ID, Title: in.Title, Severity: in.Severity, Confidence: conf, Host: j.t.Host, Port: j.t.Service.Port, Protocol: j.t.Service.Protocol, Evidence: res.Evidence, Fix: in.Fix}
-		rep.Findings = append(rep.Findings, finding)
+		if !slices.ContainsFunc(rep.Findings, func(existing model.Finding) bool { return existing.ID == finding.ID }) {
+			rep.Findings = append(rep.Findings, finding)
+		}
 		return &finding, nil
 	}
 	return nil, nil

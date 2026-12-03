@@ -103,6 +103,9 @@ type ValidatedScan struct {
 	Timeout      time.Duration
 	// Login is the username and password for a logged in scan, nil for none.
 	Login *hostinfo.Creds
+	// Seed and CompletedChecks optionally carry forward work from a paused scan.
+	Seed            *engine.Report
+	CompletedChecks map[string]bool
 }
 
 // Service runs Nuqs actions using a shared scanner, check list and target policy.
@@ -380,6 +383,12 @@ func (s *Service) RunValidated(ctx context.Context, scan ValidatedScan, onEvent 
 	if s.NewRunner != nil {
 		runner = s.NewRunner()
 	}
+	var exclude []string
+	if scan.Seed != nil {
+		for _, h := range scan.Seed.Hosts {
+			exclude = append(exclude, h.Address)
+		}
+	}
 	eng := &engine.Engine{
 		Scanner: nmapScanner{nmap.Scanner{
 			Runner: runner,
@@ -392,12 +401,15 @@ func (s *Service) RunValidated(ctx context.Context, scan ValidatedScan, onEvent 
 				Privileged:   s.privileged(),
 				UDPPorts:     udpPorts(scan.UDP),
 				PingOnly:     scan.PingOnly,
+				Exclude:      exclude,
 			},
 		}},
-		Checks:       s.Checks(),
-		Workers:      scan.Workers,
-		CheckTimeout: scan.Timeout,
-		OnEvent:      onEvent,
+		Checks:          s.Checks(),
+		Workers:         scan.Workers,
+		CheckTimeout:    scan.Timeout,
+		OnEvent:         onEvent,
+		Seed:            scan.Seed,
+		CompletedChecks: scan.CompletedChecks,
 	}
 	rep, err := eng.Run(ctx, scan.Targets)
 	if rep != nil && scan.Login != nil && err == nil {

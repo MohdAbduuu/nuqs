@@ -492,3 +492,47 @@ func TestSortPutsKnownExploitedFirst(t *testing.T) {
 		t.Errorf("order = %v", got)
 	}
 }
+
+func TestResumeFromSeedSkipsCompletedWork(t *testing.T) {
+	ran := map[string]int{}
+	c1 := newCheck("c1", model.Low, []string{"http"}, func(_ context.Context, tgt check.Target) (*check.Result, error) {
+		ran["c1"]++
+		return &check.Result{Evidence: "c1"}, nil
+	})
+	c2 := newCheck("c2", model.High, []string{"http"}, func(_ context.Context, tgt check.Target) (*check.Result, error) {
+		ran["c2"]++
+		return &check.Result{Evidence: "c2"}, nil
+	})
+
+	seedHost := twoHosts[0] // 10.0.0.1 with http on 80/tcp
+	seed := &Report{
+		Targets: []string{seedHost.Address},
+		Hosts:   []model.Host{seedHost},
+		Findings: []model.Finding{{
+			ID:       model.FindingID(seedHost.Address, "c1", 80, "tcp"),
+			CheckID:  "c1",
+			Severity: model.Low,
+			Host:     seedHost.Address,
+			Port:     80,
+			Protocol: "tcp",
+		}},
+	}
+	// Scanner returns an error if called — verifying discovery is skipped when all
+	// explicit IP targets are already in Seed.Hosts.
+	e := &Engine{
+		Scanner:         fakeScanner{err: errors.New("discovery should have been skipped")},
+		Checks:          []check.Check{c1, c2},
+		Seed:            seed,
+		CompletedChecks: map[string]bool{CheckKey(seedHost.Address, 80, "tcp", "c1"): true},
+	}
+	rep, err := e.Run(context.Background(), []string{seedHost.Address})
+	if err != nil {
+		t.Fatalf("resume run failed: %v", err)
+	}
+	if ran["c1"] != 0 || ran["c2"] != 1 {
+		t.Fatalf("expected c1=0, c2=1, got %+v", ran)
+	}
+	if len(rep.Hosts) != 1 || len(rep.Findings) != 2 {
+		t.Fatalf("expected 1 host and 2 findings, got hosts=%d findings=%d", len(rep.Hosts), len(rep.Findings))
+	}
+}

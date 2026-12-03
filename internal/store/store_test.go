@@ -522,3 +522,46 @@ func TestParallelFirstOpens(t *testing.T) {
 		}
 	}
 }
+
+func TestPauseReopenAndFinishReplacesPartialReport(t *testing.T) {
+	s, _ := open(t)
+	r := Run{Name: "pausable", Kind: "full", Targets: []string{"10.0.0.1"}, Status: Running, Started: at}
+	if err := s.Create(&r); err != nil {
+		t.Fatal(err)
+	}
+	// Save a partial report on pause.
+	r.Status = Paused
+	r.Finished = at.Add(time.Second)
+	r.Report = sampleReport()
+	if err := s.Finish(r); err != nil {
+		t.Fatalf("finish paused: %v", err)
+	}
+	// CloseUnfinished leaves paused scans paused across restarts.
+	if err := s.CloseUnfinished(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Run(r.ID)
+	if err != nil || got.Status != Paused {
+		t.Fatalf("after CloseUnfinished: status=%q err=%v", got.Status, err)
+	}
+	// Reopen puts it back to running so it can resume.
+	if err := s.Reopen(r.ID); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if err := s.Reopen(r.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("reopen already running: got %v, want ErrNotFound", err)
+	}
+	// Saving the completed report replaces the earlier partial rows without duplicates.
+	r.Status = Completed
+	r.Finished = at.Add(2 * time.Second)
+	if err := s.Finish(r); err != nil {
+		t.Fatalf("finish resumed: %v", err)
+	}
+	final, err := s.Run(r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != Completed || len(final.Report.Hosts) != 2 || len(final.Report.Findings) != 3 {
+		t.Fatalf("unexpected final report: status=%q hosts=%d findings=%d", final.Status, len(final.Report.Hosts), len(final.Report.Findings))
+	}
+}

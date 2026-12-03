@@ -46,6 +46,8 @@ type Options struct {
 	UDPPorts string
 	// PingOnly only finds which hosts are up, without scanning ports (-sn).
 	PingOnly bool
+	// Exclude lists hosts already scanned (for resuming a paused scan).
+	Exclude []string
 }
 
 // How Nmap finds hosts that are up.
@@ -103,6 +105,9 @@ func Args(targets []string, opt Options) []string {
 		// answers costs 10s at most.
 		args := []string{"-sn", "--script", "nbstat", "--script-timeout", "10s", "-T4", "--stats-every", "2s", "-oX", "-"}
 		args = append(args, discoveryArgs(opt)...)
+		if len(opt.Exclude) > 0 {
+			args = append(args, "--exclude", strings.Join(opt.Exclude, ","))
+		}
 		args = append(args, "--")
 		return append(args, targets...)
 	}
@@ -138,6 +143,9 @@ func Args(targets []string, opt Options) []string {
 		args = append(args, "--top-ports", strconv.Itoa(opt.TopPorts))
 	}
 	args = append(args, discoveryArgs(opt)...)
+	if len(opt.Exclude) > 0 {
+		args = append(args, "--exclude", strings.Join(opt.Exclude, ","))
+	}
 	args = append(args, "--")
 	return append(args, targets...)
 }

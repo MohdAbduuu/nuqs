@@ -1,23 +1,68 @@
 <!-- Scans: the home page, every scan with its status and what it found. -->
-{{define "actions"}}<a class="button primary" href="/scans/new">New scan</a>{{end}}
+{{define "actions"}}{{with .Data}}{{if .HasDeletable}}<button type="button" class="dangerButton" id="removeScansBtn">Remove all</button>{{end}}{{end}}<a class="button primary" href="/scans/new">New scan</a>{{end}}
 {{define "content"}}{{with .Data}}
 <section class="page" {{if .Running}}data-watch="{{.Running}}"{{end}}>
   <div class="pageHead"><h1>Scans</h1></div>
   {{if .Rows}}
   <div class="tableCard">
-    <table class="list">
-      <thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Results</th><th>Started</th></tr></thead>
+    <table class="list scansTable{{if .HasDeletable}} hasSelect{{end}}">
+      <thead>
+        <tr>
+          {{if .HasDeletable}}<th class="scanSelectCol"><input type="checkbox" id="selectAllScans" aria-label="Select all scans"></th>{{end}}
+          <th>Name</th>
+          <th>Type</th>
+          <th>Status</th>
+          <th>Results</th>
+          <th>Started</th>
+          <th class="scanActionsCol"><span class="visuallyHidden">Actions</span></th>
+        </tr>
+      </thead>
       <tbody>
       {{range .Rows}}<tr class="rowLink">
+        {{if $.Data.HasDeletable}}<td class="scanSelectCol">{{if .CanDelete}}<input type="checkbox" class="scanSelect" value="{{.ID}}" data-name="{{.Name}}" aria-label="Select scan {{.Name}}">{{end}}</td>{{end}}
         <td><a href="/scans/{{.ID}}"><strong>{{.Name}}</strong></a><small>{{join .Targets ", "}}</small></td>
         <td>{{.KindName}}</td>
         <td><span class="statusPill {{.Class}}"{{if eq .Status "running"}} id="statusLabel"{{end}}>{{.Label}}</span></td>
         <td>{{if eq .Status "running"}}<span class="none">—</span>{{else if .Settings.PingOnly}}{{if .Report}}{{len .Report.Hosts}} {{if eq (len .Report.Hosts) 1}}host{{else}}hosts{{end}} up{{end}}{{else}}{{template "counts" .Counts}}{{end}}</td>
         <td class="mono">{{clock .Started}}{{if .StartedBy}}<small>by {{.StartedBy}}</small>{{end}}</td>
+        <td class="scanActionsCol">
+          <div class="scanActions">
+            {{if eq .Status "running"}}
+            <button type="button" class="iconButton scanPauseBtn" data-id="{{.ID}}" data-name="{{.Name}}" title="Pause scan" aria-label="Pause scan {{.Name}}">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1"/><rect x="9.5" y="2.5" width="3" height="11" rx="1"/></svg>
+            </button>
+            {{if .CanCancel}}
+            <button type="button" class="iconButton dangerButton scanCancelBtn" data-id="{{.ID}}" data-name="{{.Name}}" title="Cancel and discard scan" aria-label="Cancel scan {{.Name}}">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            </button>
+            {{end}}
+            {{else}}
+            {{if eq .Status "paused"}}
+            <button type="button" class="iconButton scanResumeBtn" data-id="{{.ID}}" data-name="{{.Name}}" title="Resume scan" aria-label="Resume scan {{.Name}}">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 2.8a.8.8 0 0 1 1.2-.7l8 5.2a.8.8 0 0 1 0 1.4l-8 5.2a.8.8 0 0 1-1.2-.7V2.8z"/></svg>
+            </button>
+            {{end}}
+            {{if .CanDelete}}
+            <button type="button" class="iconButton dangerButton scanRemoveBtn" data-id="{{.ID}}" data-name="{{.Name}}" title="Remove scan" aria-label="Remove scan {{.Name}}">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M12 4.5l-.6 8.2a1.2 1.2 0 0 1-1.2 1.1H5.8a1.2 1.2 0 0 1-1.2-1.1L4 4.5"/></svg>
+            </button>
+            {{end}}
+            {{end}}
+          </div>
+        </td>
       </tr>{{end}}
       </tbody>
     </table>
   </div>
+  <dialog id="scansActionDialog">
+    <h2 id="scansActionTitle">Remove scan?</h2>
+    <p id="scansActionDesc" class="subtle"></p>
+    <p class="formError" id="scansActionError" role="alert" hidden></p>
+    <div class="dialogActions">
+      <button type="button" id="cancelScansAction">Cancel</button>
+      <button type="button" id="confirmScansAction">Confirm</button>
+    </div>
+  </dialog>
   {{else}}
   <div class="emptyState">
     <h2>No scans yet</h2>

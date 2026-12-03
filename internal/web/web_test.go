@@ -737,3 +737,53 @@ func TestCVELibrary(t *testing.T) {
 		t.Error("shorten")
 	}
 }
+
+func TestScansPageShortcuts(t *testing.T) {
+	// Finished scan renders select-all, row checkbox, Remove all button and row remove icon.
+	h := newTestWeb(t, &fakeRunner{xml: scanXML})
+	startAndWait(t, h, "127.0.0.1")
+	_, body := get(t, h, "/scans")
+	mustContain(t, "finished scans shortcuts", body,
+		`id="removeScansBtn"`,
+		`id="selectAllScans"`,
+		`class="scanSelect"`,
+		`scanRemoveBtn`,
+		`id="scansActionDialog"`,
+	)
+
+	// Running scan renders pause and cancel icon buttons, and no remove checkbox for itself.
+	release := make(chan struct{})
+	h2 := newTestWeb(t, &fakeRunner{release: release, xml: scanXML})
+	s, err := h2.Scans.Start(tools.NewScan{Name: "Live scan", Kind: "quick", Settings: tools.ScanRequest{Target: "127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = h2.Scans.Stop(s.ID)
+		close(release)
+	})
+	_, body = get(t, h2, "/scans")
+	mustContain(t, "running scan shortcuts", body,
+		`scanPauseBtn`,
+		`scanCancelBtn`,
+		`id="scansActionDialog"`,
+	)
+	if strings.Contains(body, `id="removeScansBtn"`) || strings.Contains(body, `id="selectAllScans"`) {
+		t.Errorf("running-only scans page should not show bulk remove controls")
+	}
+
+	// Pausing the running scan renders Resume button on /scans and /scans/{id}.
+	if err := h2.Scans.Pause(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		if got, _ := h2.Scans.Get(s.ID); got.Status == tools.ScanPaused {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, body = get(t, h2, "/scans")
+	mustContain(t, "paused scan on /scans", body, "Paused after", `scanResumeBtn`, `scanRemoveBtn`)
+	_, body = get(t, h2, "/scans/"+s.ID)
+	mustContain(t, "paused scan page", body, "Paused after", `id="resumeScan"`)
+}

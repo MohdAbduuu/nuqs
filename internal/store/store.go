@@ -36,6 +36,7 @@ var ErrRunning = errors.New("can't delete a scan that is still running")
 // Run statuses, the same words the web UI uses.
 const (
 	Running   = "running"
+	Paused    = "paused"
 	Completed = "completed"
 	Stopped   = "stopped"
 	Failed    = "failed"
@@ -201,6 +202,18 @@ func (s *Store) Finish(r Run) error {
 	return tx.Commit()
 }
 
+// Reopen marks a paused scan as running again so it can resume from its saved checkpoint.
+func (s *Store) Reopen(id int64) error {
+	res, err := s.db.Exec(`UPDATE runs SET status = ?, error = '', finished = 0 WHERE id = ? AND status = ?`, Running, id, Paused)
+	if err != nil {
+		return fmt.Errorf("reopen scan %d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // Delete removes one saved scan along with its hosts, services, findings and
 // check errors (via ON DELETE CASCADE). Running scans cannot be deleted.
 func (s *Store) Delete(id int64) error {
@@ -295,6 +308,13 @@ func finishRun(tx *sql.Tx, r Run) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	// Replace any previously saved partial report (for example, when a paused
+	// scan is resumed and saved again) so rows are never duplicated.
+	for _, table := range []string{"services", "hosts", "findings", "check_errors"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE run_id = ?`, r.ID); err != nil {
+			return fmt.Errorf("save scan %d: %w", r.ID, err)
+		}
 	}
 	if r.Report != nil {
 		if err := saveReport(tx, r.ID, r.Report); err != nil {

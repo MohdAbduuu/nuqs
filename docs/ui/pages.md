@@ -24,6 +24,8 @@ Wireframes for each page are made in W1 and saved in `docs/ui/wireframes/`.
 The home page, like the scan list in other scanners:
 
 - Every scan: name, targets, type, status with the real time it took, and findings by severity
+- Row shortcuts: running scans have **Pause** (saves a checkpoint so it can be resumed later) and **Cancel** (stops and discards the scan); paused scans have a **Resume** icon button to pick up where they left off; non-running scans have a **Remove** icon button for admins and the user who started the scan
+- Bulk removal: select rows with checkboxes (or none to target all deletable finished scans) and use **Remove all** / **Remove selected** in the toolbar
 - A **New scan** button in the toolbar
 - With no scans yet, a **Scan 127.0.0.1** button that just starts one
 

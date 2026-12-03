@@ -596,4 +596,31 @@ func TestScanDeleteButtonRBAC(t *testing.T) {
 			t.Errorf("regular user should not see delete button/dialog on scan %s", id)
 		}
 	}
+
+	// On /scans, admin sees checkboxes and remove buttons for all 3 scans;
+	// regular user bob only sees them for bob's own scan.
+	adminList := getWithCookies(h, "/scans", adminCookies)
+	if adminList.Code != http.StatusOK {
+		t.Fatalf("admin GET /scans: %d", adminList.Code)
+	}
+	if got := strings.Count(adminList.Body.String(), `class="scanSelect"`); got != 3 {
+		t.Errorf("admin /scans checkboxes: got %d, want 3", got)
+	}
+	if got := strings.Count(adminList.Body.String(), `scanRemoveBtn`); got != 3 {
+		t.Errorf("admin /scans remove buttons: got %d, want 3", got)
+	}
+
+	bobList := getWithCookies(h, "/scans", userCookies)
+	if bobList.Code != http.StatusOK {
+		t.Fatalf("bob GET /scans: %d", bobList.Code)
+	}
+	if got := strings.Count(bobList.Body.String(), `class="scanSelect"`); got != 1 {
+		t.Errorf("bob /scans checkboxes: got %d, want 1", got)
+	}
+	if got := strings.Count(bobList.Body.String(), `scanRemoveBtn`); got != 1 {
+		t.Errorf("bob /scans remove buttons: got %d, want 1", got)
+	}
+	if !strings.Contains(bobList.Body.String(), `value="`+bobID+`"`) {
+		t.Errorf("bob /scans checkbox should target bob's scan %s", bobID)
+	}
 }

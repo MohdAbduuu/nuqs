@@ -399,6 +399,12 @@ if (watched) {
       }));
     }
   };
+  events.onerror = () => {
+    if (events.readyState === EventSource.CLOSED) {
+      if (location.pathname === "/scans") location.reload();
+      else if (location.pathname.startsWith("/scans/")) location.href = "/scans";
+    }
+  };
 }
 
 // elapsed matches the server's duration format: 0.2s, 12.3s, 1m 5s.
@@ -461,6 +467,25 @@ if (stop) {
   };
 }
 
+const resume = byId("resumeScan");
+if (resume) {
+  resume.onclick = async () => {
+    resume.disabled = true;
+    resume.textContent = "Resuming…";
+    try {
+      const response = await fetch("/api/scans/" + encodeURIComponent(resume.dataset.id) + "/resume", {method: "POST"});
+      if (response.status === 401) { location.href = "/login"; return; }
+      if (!response.ok) throw new Error((await response.text()).trim() || "Could not resume this scan.");
+      location.reload();
+    } catch (err) {
+      resume.disabled = false;
+      resume.textContent = "Resume";
+      const status = byId("statusLabel");
+      if (status) status.title = err.message || "Could not resume this scan.";
+    }
+  };
+}
+
 const del = byId("deleteScan");
 if (del) {
   const dialog = byId("deleteScanDialog");
@@ -515,4 +540,193 @@ if (exportMenu) {
   document.addEventListener("pointerdown", event => {
     if (!exportMenu.contains(event.target)) exportMenu.open = false;
   });
+}
+
+// Scans page shortcuts: pause, cancel, remove single/selected/all scans.
+const scansDialog = byId("scansActionDialog");
+if (scansDialog) {
+  const titleEl = byId("scansActionTitle");
+  const descEl = byId("scansActionDesc");
+  const errEl = byId("scansActionError");
+  const cancelBtn = byId("cancelScansAction");
+  const confirmBtn = byId("confirmScansAction");
+  const selectAll = byId("selectAllScans");
+  const removeBtn = byId("removeScansBtn");
+  const checkboxes = () => Array.from(document.querySelectorAll(".scanSelect"));
+  const selectedBoxes = () => checkboxes().filter(box => box.checked);
+  let pending = null;
+
+  const syncSelection = () => {
+    const all = checkboxes();
+    const chosen = all.filter(box => box.checked);
+    if (selectAll) {
+      selectAll.checked = all.length > 0 && chosen.length === all.length;
+      selectAll.indeterminate = chosen.length > 0 && chosen.length < all.length;
+    }
+    if (removeBtn) {
+      removeBtn.textContent = chosen.length > 0 ? "Remove selected (" + chosen.length + ")" : "Remove all";
+    }
+  };
+
+  if (selectAll) {
+    selectAll.addEventListener("change", () => {
+      checkboxes().forEach(box => { box.checked = selectAll.checked; });
+      syncSelection();
+    });
+  }
+  checkboxes().forEach(box => box.addEventListener("change", syncSelection));
+  syncSelection();
+
+  const openDialog = opts => {
+    pending = opts;
+    titleEl.textContent = opts.title;
+    descEl.textContent = opts.desc;
+    errEl.textContent = "";
+    errEl.hidden = true;
+    confirmBtn.disabled = false;
+    cancelBtn.disabled = false;
+    confirmBtn.textContent = opts.confirmLabel;
+    confirmBtn.className = opts.danger ? "danger" : "primary";
+    scansDialog.showModal();
+  };
+
+  cancelBtn.onclick = () => scansDialog.close();
+  scansDialog.addEventListener("cancel", event => {
+    if (confirmBtn.disabled) event.preventDefault();
+  });
+  scansDialog.onclick = event => {
+    if (event.target === scansDialog && !confirmBtn.disabled) scansDialog.close();
+  };
+
+  confirmBtn.onclick = async () => {
+    if (!pending) return;
+    errEl.textContent = "";
+    errEl.hidden = true;
+    confirmBtn.disabled = true;
+    cancelBtn.disabled = true;
+    confirmBtn.textContent = pending.busyLabel;
+    try {
+      await pending.run();
+    } catch (err) {
+      errEl.textContent = err.message || "Action failed.";
+      errEl.hidden = false;
+      confirmBtn.disabled = false;
+      cancelBtn.disabled = false;
+      confirmBtn.textContent = pending.confirmLabel;
+    }
+  };
+
+  document.querySelectorAll(".scanPauseBtn").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      btn.disabled = true;
+      try {
+        const response = await fetch("/api/scans/" + encodeURIComponent(id) + "/pause", {method: "POST"});
+        if (response.status === 401) { location.href = "/login"; return; }
+        if (!response.ok) throw new Error((await response.text()).trim() || "Could not pause this scan.");
+        setTimeout(() => location.reload(), 1000);
+      } catch (err) {
+        btn.disabled = false;
+        openDialog({
+          title: "Couldn't pause scan",
+          desc: err.message || "Could not pause this scan.",
+          confirmLabel: "OK",
+          busyLabel: "OK",
+          danger: false,
+          run: async () => { scansDialog.close(); }
+        });
+      }
+    });
+  });
+
+  document.querySelectorAll(".scanResumeBtn").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      btn.disabled = true;
+      try {
+        const response = await fetch("/api/scans/" + encodeURIComponent(id) + "/resume", {method: "POST"});
+        if (response.status === 401) { location.href = "/login"; return; }
+        if (!response.ok) throw new Error((await response.text()).trim() || "Could not resume this scan.");
+        location.reload();
+      } catch (err) {
+        btn.disabled = false;
+        openDialog({
+          title: "Couldn't resume scan",
+          desc: err.message || "Could not resume this scan.",
+          confirmLabel: "OK",
+          busyLabel: "OK",
+          danger: false,
+          run: async () => { scansDialog.close(); }
+        });
+      }
+    });
+  });
+
+  document.querySelectorAll(".scanCancelBtn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.id;
+      const name = btn.dataset.name || "this scan";
+      openDialog({
+        title: "Cancel this scan?",
+        desc: "Stops " + name + " and discards it from history. This can't be undone.",
+        confirmLabel: "Cancel scan",
+        busyLabel: "Cancelling…",
+        danger: true,
+        run: async () => {
+          const response = await fetch("/api/scans/" + encodeURIComponent(id) + "/cancel", {method: "POST"});
+          if (response.status === 401) { location.href = "/login"; return; }
+          if (!response.ok) throw new Error((await response.text()).trim() || "Could not cancel this scan.");
+          scansDialog.close();
+          btn.disabled = true;
+          setTimeout(() => location.reload(), 800);
+        }
+      });
+    });
+  });
+
+  const deleteIDs = async ids => {
+    for (const id of ids) {
+      const response = await fetch("/api/scans/" + encodeURIComponent(id), {method: "DELETE"});
+      if (response.status === 401) { location.href = "/login"; return; }
+      if (response.status !== 204 && response.status !== 404) {
+        throw new Error((await response.text()).trim() || "Could not remove this scan.");
+      }
+    }
+    location.reload();
+  };
+
+  document.querySelectorAll(".scanRemoveBtn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.id;
+      const name = btn.dataset.name || "this scan";
+      openDialog({
+        title: "Remove this scan?",
+        desc: "Permanently removes " + name + " and its findings from history. This can't be undone.",
+        confirmLabel: "Remove scan",
+        busyLabel: "Removing…",
+        danger: true,
+        run: () => deleteIDs([id])
+      });
+    });
+  });
+
+  if (removeBtn) {
+    removeBtn.addEventListener("click", () => {
+      const chosen = selectedBoxes();
+      const targets = chosen.length > 0 ? chosen : checkboxes();
+      if (targets.length === 0) return;
+      const isSelected = chosen.length > 0;
+      const n = targets.length;
+      openDialog({
+        title: n === 1 ? "Remove 1 scan?" : "Remove " + n + " scans?",
+        desc: isSelected
+          ? "Permanently removes the selected " + (n === 1 ? "scan" : "scans") + " and their findings from history. This can't be undone."
+          : "Permanently removes all " + n + " finished " + (n === 1 ? "scan" : "scans") + " you can delete from history. Running scans aren't affected. This can't be undone.",
+        confirmLabel: n === 1 ? "Remove scan" : "Remove " + n + " scans",
+        busyLabel: "Removing…",
+        danger: true,
+        run: () => deleteIDs(targets.map(box => box.value))
+      });
+    });
+  }
 }

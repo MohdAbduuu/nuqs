@@ -1,4 +1,4 @@
-// The /api/scans endpoints: start a scan in the background, list scans, follow one live, stop it, delete it and compare it with an older one, plus retro-scan.
+// The /api/scans endpoints: start a scan in the background, list scans, follow one live, pause, resume, stop, cancel or delete it and compare it with an older one, plus retro-scan.
 
 package api
 
@@ -55,7 +55,10 @@ func (h *Handler) registerScans(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/scans/{id}/report", h.downloadReport)
 	mux.HandleFunc("GET /api/scans/{id}/report/{format}", h.downloadReport)
 	mux.HandleFunc("GET /api/scans/{id}/events", h.scanEvents)
+	mux.HandleFunc("POST /api/scans/{id}/pause", h.pauseScan)
+	mux.HandleFunc("POST /api/scans/{id}/resume", h.resumeScan)
 	mux.HandleFunc("POST /api/scans/{id}/stop", h.stopScan)
+	mux.HandleFunc("POST /api/scans/{id}/cancel", h.cancelScan)
 	mux.HandleFunc("GET /api/scans/{id}/diff", h.diffScan)
 	mux.HandleFunc("POST /api/cves/rematch", h.rematchCVEs)
 }
@@ -234,6 +237,59 @@ func (h *Handler) rematchCVEs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (h *Handler) pauseScan(w http.ResponseWriter, r *http.Request) {
+	if !h.sameOrigin(r) {
+		http.Error(w, "Open the scan page on this server.", http.StatusForbidden)
+		return
+	}
+	if h.Auth != nil {
+		if _, ok := auth.PrincipalFromContext(r.Context()); !ok {
+			http.Error(w, auth.ErrUnauthorized.Error(), http.StatusUnauthorized)
+			return
+		}
+	}
+	err := h.Scans.Pause(r.PathValue("id"))
+	switch {
+	case errors.Is(err, tools.ErrNotFound):
+		http.Error(w, "No scan with that ID.", http.StatusNotFound)
+	case errors.Is(err, tools.ErrNotRunning):
+		http.Error(w, "This scan is not running.", http.StatusConflict)
+	case err != nil:
+		http.Error(w, "Could not pause this scan.", http.StatusInternalServerError)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (h *Handler) resumeScan(w http.ResponseWriter, r *http.Request) {
+	if !h.sameOrigin(r) {
+		http.Error(w, "Open the scan page on this server.", http.StatusForbidden)
+		return
+	}
+	if h.Auth != nil {
+		if _, ok := auth.PrincipalFromContext(r.Context()); !ok {
+			http.Error(w, auth.ErrUnauthorized.Error(), http.StatusUnauthorized)
+			return
+		}
+	}
+	s, err := h.Scans.Resume(r.PathValue("id"))
+	var ve *tools.ValidationError
+	switch {
+	case errors.Is(err, tools.ErrNotFound):
+		http.Error(w, "No scan with that ID.", http.StatusNotFound)
+	case errors.Is(err, tools.ErrNotPaused):
+		http.Error(w, "This scan is not paused.", http.StatusConflict)
+	case errors.Is(err, tools.ErrBusy):
+		http.Error(w, "A scan is already running. Wait for it to finish, pause or stop it first.", http.StatusConflict)
+	case errors.As(err, &ve):
+		http.Error(w, ve.Message, http.StatusBadRequest)
+	case err != nil:
+		http.Error(w, "Could not resume this scan.", http.StatusInternalServerError)
+	default:
+		writeJSON(w, http.StatusOK, Summarize(s))
+	}
+}
+
 func (h *Handler) stopScan(w http.ResponseWriter, r *http.Request) {
 	if !h.sameOrigin(r) {
 		http.Error(w, "Open the scan page on this server.", http.StatusForbidden)
@@ -250,6 +306,43 @@ func (h *Handler) stopScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) cancelScan(w http.ResponseWriter, r *http.Request) {
+	if !h.sameOrigin(r) {
+		http.Error(w, "Open the scan page on this server.", http.StatusForbidden)
+		return
+	}
+	id := r.PathValue("id")
+	if h.Auth != nil {
+		p, ok := auth.PrincipalFromContext(r.Context())
+		if !ok {
+			http.Error(w, auth.ErrUnauthorized.Error(), http.StatusUnauthorized)
+			return
+		}
+		if !p.IsAdmin() {
+			s, ok := h.Scans.Get(id)
+			if !ok {
+				http.Error(w, "No scan with that ID.", http.StatusNotFound)
+				return
+			}
+			if s.StartedBy == "" || !strings.EqualFold(s.StartedBy, p.Username) {
+				http.Error(w, auth.ErrForbidden.Error(), http.StatusForbidden)
+				return
+			}
+		}
+	}
+	err := h.Scans.Cancel(id)
+	switch {
+	case errors.Is(err, tools.ErrNotFound):
+		http.Error(w, "No scan with that ID.", http.StatusNotFound)
+	case errors.Is(err, tools.ErrNotRunning):
+		http.Error(w, "This scan is not running.", http.StatusConflict)
+	case err != nil:
+		http.Error(w, "Could not cancel this scan.", http.StatusInternalServerError)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func (h *Handler) deleteScan(w http.ResponseWriter, r *http.Request) {

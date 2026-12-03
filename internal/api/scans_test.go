@@ -222,6 +222,111 @@ func TestDeleteScanEndpoint(t *testing.T) {
 	}
 }
 
+func TestCancelScanAPI(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/nuqs.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	runner := &slowRunner{release: make(chan struct{})}
+	h := newScansHandler(t, runner)
+	h.Scans.Store = st
+
+	// Cross-origin cancel is refused.
+	r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9002/api/scans/1/cancel", nil)
+	r.Header.Set("Origin", "https://evil.example")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin cancel: got %d, want 403", w.Code)
+	}
+
+	// Unknown scan returns 404.
+	if w := do(h, http.MethodPost, "/api/scans/99/cancel", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("cancel missing: got %d, want 404", w.Code)
+	}
+
+	// Start a running scan, cancel it, and verify it disappears.
+	if w := do(h, http.MethodPost, "/api/scans", `{"kind":"quick","settings":{"target":"127.0.0.1"}}`); w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, http.MethodPost, "/api/scans/1/cancel", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("cancel running: got %d, want 204 (%s)", w.Code, w.Body)
+	}
+	close(runner.release)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if w := do(h, http.MethodGet, "/api/scans/1", ""); w.Code == http.StatusNotFound {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if w := do(h, http.MethodGet, "/api/scans/1", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("cancelled scan still present: got %d, want 404", w.Code)
+	}
+
+	// Cancelling a finished scan returns 409 Conflict (runner.release is already closed).
+	w2 := do(h, http.MethodPost, "/api/scans", `{"kind":"quick","settings":{"target":"127.0.0.1"}}`)
+	if w2.Code != http.StatusCreated {
+		t.Fatalf("start 2: %d %s", w2.Code, w2.Body)
+	}
+	var started ScanSummary
+	if err := json.Unmarshal(w2.Body.Bytes(), &started); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, h, started.ID)
+	if w := do(h, http.MethodPost, "/api/scans/"+started.ID+"/cancel", ""); w.Code != http.StatusConflict {
+		t.Fatalf("cancel finished: got %d, want 409 (%s)", w.Code, w.Body)
+	}
+}
+
+func TestPauseAndResumeScanAPI(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/nuqs.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	runner := &slowRunner{release: make(chan struct{})}
+	h := newScansHandler(t, runner)
+	h.Scans.Store = st
+
+	// Start a running scan, pause it, then resume it to completion.
+	if w := do(h, http.MethodPost, "/api/scans", `{"kind":"quick","settings":{"target":"127.0.0.1"}}`); w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, http.MethodPost, "/api/scans/1/pause", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("pause: got %d, want 204 (%s)", w.Code, w.Body)
+	}
+	waitDone(t, h, "1")
+	close(runner.release)
+
+	w := do(h, http.MethodGet, "/api/scans/1", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"paused"`) {
+		t.Fatalf("paused scan GET: %d %s", w.Code, w.Body)
+	}
+
+	if w := do(h, http.MethodPost, "/api/scans/1/resume", ""); w.Code != http.StatusOK {
+		t.Fatalf("resume: got %d, want 200 (%s)", w.Code, w.Body)
+	}
+	waitDone(t, h, "1")
+	w = do(h, http.MethodGet, "/api/scans/1", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"completed"`) {
+		t.Fatalf("resumed scan GET: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, http.MethodPost, "/api/scans/1/resume", ""); w.Code != http.StatusConflict {
+		t.Fatalf("resume completed: got %d, want 409", w.Code)
+	}
+	if w := do(h, http.MethodPost, "/api/scans/99/pause", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("pause missing: got %d, want 404", w.Code)
+	}
+	if w := do(h, http.MethodPost, "/api/scans/99/resume", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("resume missing: got %d, want 404", w.Code)
+	}
+}
+
 func TestScanEventsStream(t *testing.T) {
 	runner := &slowRunner{release: make(chan struct{})}
 	h := newScansHandler(t, runner)

@@ -464,3 +464,94 @@ func TestKeepSavedPrunesOldestScans(t *testing.T) {
 		}
 	})
 }
+
+func TestCancelScan(t *testing.T) {
+	st := openStore(t, t.TempDir())
+	release := make(chan struct{})
+	m := &Scans{Service: newTestService(&blockingRunner{release: release, xml: []byte(telnetXML)}), Store: st}
+
+	s, err := m.Start(NewScan{Kind: "quick", Settings: ScanRequest{Target: "127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Cancel(s.ID); err != nil {
+		t.Fatalf("cancel running scan: %v", err)
+	}
+	close(release)
+
+	// Wait for the cancelled scan to disappear from memory and the store.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := m.Get(s.ID); !ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := m.Get(s.ID); ok {
+		t.Fatal("cancelled scan still returned by Get")
+	}
+	if len(m.List()) != 0 {
+		t.Fatalf("cancelled scan still in List: %+v", m.List())
+	}
+
+	// Cancelling a finished scan returns ErrNotRunning; unknown returns ErrNotFound.
+	m.Service = newTestService(&fakeRunner{xml: []byte(telnetXML)})
+	s2, err := m.Start(NewScan{Kind: "quick", Settings: ScanRequest{Target: "127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, m, s2.ID, finished)
+	if err := m.Cancel(s2.ID); err != ErrNotRunning {
+		t.Errorf("cancel finished scan: got %v, want ErrNotRunning", err)
+	}
+	if err := m.Cancel("999"); err != ErrNotFound {
+		t.Errorf("cancel missing scan: got %v, want ErrNotFound", err)
+	}
+}
+
+func TestPauseAndResumeScan(t *testing.T) {
+	st := openStore(t, t.TempDir())
+	release := make(chan struct{})
+	m := &Scans{Service: newTestService(&blockingRunner{release: release, xml: []byte(telnetXML)}), Store: st}
+
+	s, err := m.Start(NewScan{Name: "Resumable", Kind: "quick", Settings: ScanRequest{Target: "127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Pause(s.ID); err != nil {
+		t.Fatalf("pause running scan: %v", err)
+	}
+	paused := waitFor(t, m, s.ID, finished)
+	close(release)
+	if paused.Status != ScanPaused {
+		t.Fatalf("status after pause = %q, want paused", paused.Status)
+	}
+
+	// Simulate a server restart: a fresh Scans manager loads the paused scan
+	// and can still resume it to completion.
+	m2 := &Scans{Service: newTestService(&fakeRunner{xml: []byte(telnetXML)}), Store: st}
+	if err := m2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, ok := m2.Get(s.ID)
+	if !ok || loaded.Status != ScanPaused {
+		t.Fatalf("loaded after restart: ok=%v status=%q", ok, loaded.Status)
+	}
+	resumed, err := m2.Resume(s.ID)
+	if err != nil {
+		t.Fatalf("resume paused scan: %v", err)
+	}
+	if resumed.Status != ScanRunning {
+		t.Fatalf("resumed status = %q, want running", resumed.Status)
+	}
+	done := waitFor(t, m2, s.ID, finished)
+	if done.Status != ScanCompleted || done.Report == nil || len(done.Report.Hosts) != 1 || len(done.Report.Findings) != 1 {
+		t.Fatalf("completed after resume: %+v", done)
+	}
+	if _, err := m2.Resume(s.ID); err != ErrNotPaused {
+		t.Errorf("resume completed scan: got %v, want ErrNotPaused", err)
+	}
+	if err := m2.Pause(s.ID); err != ErrNotRunning {
+		t.Errorf("pause completed scan: got %v, want ErrNotRunning", err)
+	}
+}
