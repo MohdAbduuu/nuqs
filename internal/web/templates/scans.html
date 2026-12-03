@@ -5,8 +5,8 @@
   <div class="pageHead"><h1>Scans</h1></div>
   {{if .Rows}}
   <div class="tableCard">
-    <table class="list">
-      <thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Results</th><th>Started</th></tr></thead>
+    <table class="list resizableCols" data-resizable="scans">
+      <thead><tr><th data-col="name">Name</th><th data-col="type">Type</th><th data-col="status">Status</th><th data-col="results">Results</th><th data-col="started">Started</th></tr></thead>
       <tbody>
       {{range .Rows}}<tr class="rowLink">
         <td><a href="/scans/{{.ID}}"><strong>{{.Name}}</strong></a><small>{{join .Targets ", "}}</small></td>

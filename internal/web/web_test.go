@@ -737,3 +737,17 @@ func TestCVELibrary(t *testing.T) {
 		t.Error("shorten")
 	}
 }
+
+func TestScansPageResizableColumns(t *testing.T) {
+	h := newTestWeb(t, &fakeRunner{xml: scanXML})
+	startAndWait(t, h, "127.0.0.1")
+	_, body := get(t, h, "/scans")
+	mustContain(t, "resizable scans table", body,
+		`data-resizable="scans"`,
+		`data-col="name"`,
+		`data-col="type"`,
+		`data-col="status"`,
+		`data-col="results"`,
+		`data-col="started"`,
+	)
+}

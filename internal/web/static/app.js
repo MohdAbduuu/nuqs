@@ -516,3 +516,154 @@ if (exportMenu) {
     if (!exportMenu.contains(event.target)) exportMenu.open = false;
   });
 }
+
+// Resizable table columns: drag header edges to adjust width, double-click to reset.
+document.querySelectorAll("table[data-resizable]").forEach(table => {
+  const storageKey = "nuqs-col-widths-" + table.dataset.resizable;
+  const headers = Array.from(table.querySelectorAll("thead th"));
+  if (headers.length === 0) return;
+
+  const MIN_W = 80;
+  const MAX_W = 640;
+  const clamp = n => Math.max(MIN_W, Math.min(MAX_W, Math.round(n)));
+
+  let colgroup = table.querySelector("colgroup");
+  if (!colgroup) {
+    colgroup = document.createElement("colgroup");
+    headers.forEach(() => colgroup.appendChild(document.createElement("col")));
+    table.prepend(colgroup);
+  }
+  const cols = Array.from(colgroup.children);
+
+  const readSaved = () => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(storageKey) || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch { return {}; }
+  };
+
+  const writeSaved = widths => {
+    try { localStorage.setItem(storageKey, JSON.stringify(widths)); } catch {}
+  };
+
+  const updateTableWidth = () => {
+    let total = 0;
+    cols.forEach((col, i) => {
+      const w = parseFloat(col.style.width) || headers[i].getBoundingClientRect().width;
+      total += w;
+    });
+    if (total > 0) table.style.width = Math.round(total) + "px";
+  };
+
+  const snapshotWidths = () => {
+    if (table.classList.contains("hasCustomWidths")) return;
+    const measured = headers.map(th => Math.round(th.getBoundingClientRect().width));
+    measured.forEach((w, i) => {
+      cols[i].style.width = (headers[i].dataset.col ? clamp(w) : Math.max(32, w)) + "px";
+    });
+    table.classList.add("hasCustomWidths");
+    updateTableWidth();
+  };
+
+  const saveCurrentWidths = () => {
+    const out = {};
+    headers.forEach((th, i) => {
+      if (!th.dataset.col) return;
+      const w = parseFloat(cols[i].style.width);
+      if (Number.isFinite(w) && w > 0) out[th.dataset.col] = clamp(w);
+    });
+    writeSaved(out);
+  };
+
+  const resetWidths = () => {
+    try { localStorage.removeItem(storageKey); } catch {}
+    cols.forEach(col => { col.style.width = ""; });
+    table.style.width = "";
+    table.classList.remove("hasCustomWidths");
+  };
+
+  // Restore saved widths on load if any match this table's columns.
+  const saved = readSaved();
+  const hasSaved = headers.some(th => th.dataset.col && Number.isFinite(Number(saved[th.dataset.col])));
+  if (hasSaved) {
+    const measured = headers.map(th => Math.round(th.getBoundingClientRect().width));
+    headers.forEach((th, i) => {
+      const key = th.dataset.col;
+      if (key && Number.isFinite(Number(saved[key]))) {
+        cols[i].style.width = clamp(Number(saved[key])) + "px";
+      } else {
+        cols[i].style.width = (key ? clamp(measured[i]) : Math.max(32, measured[i])) + "px";
+      }
+    });
+    table.classList.add("hasCustomWidths");
+    updateTableWidth();
+  }
+
+  headers.forEach((th, index) => {
+    const key = th.dataset.col;
+    if (!key) return;
+    const label = (th.textContent || key).trim();
+    const handle = document.createElement("span");
+    handle.className = "colResizeHandle";
+    handle.setAttribute("role", "separator");
+    handle.setAttribute("aria-orientation", "vertical");
+    handle.setAttribute("aria-label", "Resize " + label + " column");
+    handle.title = "Drag to resize column, double-click to reset";
+    handle.tabIndex = 0;
+    th.appendChild(handle);
+
+    handle.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+
+    handle.addEventListener("dblclick", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      resetWidths();
+    });
+
+    handle.addEventListener("keydown", event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Home") { resetWidths(); return; }
+      snapshotWidths();
+      const step = event.shiftKey ? 32 : 12;
+      const current = parseFloat(cols[index].style.width) || th.getBoundingClientRect().width;
+      const next = clamp(current + (event.key === "ArrowRight" ? step : -step));
+      cols[index].style.width = next + "px";
+      updateTableWidth();
+      saveCurrentWidths();
+    });
+
+    handle.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      snapshotWidths();
+      const startX = event.clientX;
+      const startW = parseFloat(cols[index].style.width) || th.getBoundingClientRect().width;
+      handle.classList.add("dragging");
+      document.body.classList.add("colResizing");
+      try { handle.setPointerCapture(event.pointerId); } catch {}
+
+      const onMove = moveEvent => {
+        const next = clamp(startW + (moveEvent.clientX - startX));
+        cols[index].style.width = next + "px";
+        updateTableWidth();
+      };
+      const onEnd = () => {
+        handle.classList.remove("dragging");
+        document.body.classList.remove("colResizing");
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onEnd);
+        handle.removeEventListener("pointercancel", onEnd);
+        saveCurrentWidths();
+      };
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onEnd);
+      handle.addEventListener("pointercancel", onEnd);
+    });
+  });
+});
