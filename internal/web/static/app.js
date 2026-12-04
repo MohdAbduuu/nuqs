@@ -503,10 +503,16 @@ if (del) {
   };
 }
 
-// Filters apply as soon as one changes, there's no Apply button.
+// Keep filter pill highlight in sync when selects change via HTMX (and fall back to submit without HTMX).
 const findingFilters = document.querySelector(".findingFilters");
 if (findingFilters) {
-  findingFilters.addEventListener("change", () => findingFilters.submit());
+  findingFilters.addEventListener("change", event => {
+    const sel = event.target.closest("select");
+    if (sel) {
+      sel.closest(".filter")?.classList.toggle("on", Boolean(sel.value));
+      if (!window.htmx) findingFilters.submit();
+    }
+  });
 }
 
 const exportMenu = document.querySelector(".exportMenu");

@@ -737,3 +737,82 @@ func TestCVELibrary(t *testing.T) {
 		t.Error("shorten")
 	}
 }
+
+func TestScanResultsTabSearch(t *testing.T) {
+	const multiHostXML = `<nmaprun>
+<host><status state="up"/><address addr="127.0.0.1" addrtype="ipv4"/><hostnames><hostname name="web.lab"/></hostnames><ports>
+<port protocol="tcp" portid="23"><state state="open"/><service name="telnet" product="Linux telnetd" method="probed"/></port>
+<port protocol="tcp" portid="80"><state state="open"/><service name="http" product="nginx" version="1.18.0" cpe="cpe:/a:igor_sysoev:nginx:1.18.0" method="probed"/></port>
+</ports></host>
+<host><status state="up"/><address addr="127.0.0.2" addrtype="ipv4"/><hostnames><hostname name="db.lab"/></hostnames><ports>
+<port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" version="9.6" cpe="cpe:/a:openbsd:openssh:9.6" method="probed"/></port>
+</ports></host>
+</nmaprun>`
+
+	h := newTestWeb(t, &fakeRunner{xml: multiHostXML})
+	h.Service.DataDir = t.TempDir()
+	if _, _, err := (&advisory.Updater{Dir: h.Service.DataDir}).Import("../advisory/testdata/feeds"); err != nil {
+		t.Fatal(err)
+	}
+	scan := startAndWait(t, h, "127.0.0.1")
+
+	// Hosts tab: match by address, hostname, port, service, and product name.
+	for _, tc := range []struct {
+		q, wantHost, hideHost string
+	}{
+		{"127.0.0.2", "127.0.0.2", "127.0.0.1"},
+		{"web.lab", "127.0.0.1", "127.0.0.2"},
+		{"22", "127.0.0.2", "127.0.0.1"},
+		{"ssh", "127.0.0.2", "127.0.0.1"},
+		{"nginx", "127.0.0.1", "127.0.0.2"},
+	} {
+		_, body := get(t, h, "/scans/"+scan.ID+"?q="+tc.q)
+		mustContain(t, "hosts search "+tc.q, body, tc.wantHost, "Showing 1 of 2", `id="scanSearch"`)
+		if strings.Contains(body, "/hosts/"+tc.hideHost) {
+			t.Errorf("hosts search %q should hide %s", tc.q, tc.hideHost)
+		}
+	}
+	_, body := get(t, h, "/scans/"+scan.ID+"?q=nothing-matches")
+	mustContain(t, "hosts empty search", body, "Showing 0 of 2", "No hosts match this search.")
+
+	// Vulnerabilities tab: match title, check/CVE ID, severity, and combine with existing filters.
+	_, body = get(t, h, "/scans/"+scan.ID+"?tab=vulns&q=CVE-2024-6387")
+	mustContain(t, "vulns CVE search", body, "CVE-2024-6387", "Showing 1 of ", `value="CVE-2024-6387"`)
+	if strings.Contains(body, "telnet-open") {
+		t.Error("vulns CVE search should exclude telnet-open")
+	}
+	_, body = get(t, h, "/scans/"+scan.ID+"?tab=vulns&q=telnet&severity=medium")
+	mustContain(t, "vulns combined search+severity", body, "telnet-open", "Showing 1 of ", `value="medium" selected`)
+	_, body = get(t, h, "/scans/"+scan.ID+"?tab=vulns&q=telnet&severity=high")
+	mustContain(t, "vulns combined no match", body, "Showing 0 of ", "No findings match these filters.")
+
+	// By Fix tab: match fix title and CVE IDs inside a fix card, and preserve q on detail back link.
+	_, body = get(t, h, "/scans/"+scan.ID+"?tab=fixes&q=CVE-2024-6387")
+	mustContain(t, "fixes CVE search", body, "CVE-2024-6387", "Showing 1 of ", "?from=fixes&amp;q=CVE-2024-6387")
+	if strings.Contains(body, "telnet-open") {
+		t.Error("fixes CVE search should exclude telnet fix")
+	}
+	_, body = get(t, h, "/scans/"+scan.ID+"?tab=fixes&q=no-such-fix")
+	mustContain(t, "fixes empty search", body, "Showing 0 of ", "No fixes match this search.")
+	_, body = get(t, h, "/scans/"+scan.ID+"/vulns/CVE-2024-6387?from=fixes&q=openssh")
+	mustContain(t, "finding from fixes preserves query", body, "127.0.0.2", `href="/scans/`+scan.ID+`?tab=fixes&amp;q=openssh"`)
+
+	// HTMX partial endpoint returns fragment + OOB match count + HX-Replace-Url header.
+	req := httptest.NewRequest(http.MethodGet, "/partials/scans/"+scan.ID+"?tab=vulns&q=telnet&severity=medium", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("partial status = %d", rec.Code)
+	}
+	if got := rec.Header().Get("HX-Replace-Url"); got != "/scans/"+scan.ID+"?q=telnet&severity=medium&tab=vulns" {
+		t.Errorf("HX-Replace-Url = %q", got)
+	}
+	partBody := rec.Body.String()
+	mustContain(t, "partial body", partBody, "telnet-open", `hx-swap-oob="outerHTML"`, "Showing 1 of ")
+	if strings.Contains(partBody, "<html") {
+		t.Error("partial should not wrap in full layout HTML")
+	}
+	if code, _ := get(t, h, "/partials/scans/999"); code != http.StatusNotFound {
+		t.Errorf("missing scan partial = %d, want 404", code)
+	}
+}

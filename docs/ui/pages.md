@@ -46,11 +46,11 @@ Two steps, the usual scanner flow:
 
 ### Scan results (W2)
 
-The main screen. Three tabs:
+The main screen. Three tabs, each with a live search box (`?q=...`, showing "Showing X of Y"):
 
-- **By fix:** one card per fix, like "Upgrade the glibc package, 8 findings, 1 host", most urgent first. Open it for how to fix it (each text once, with a Copy button) and the list of vulnerabilities it gets rid of
-- **By host:** each host, its open ports and its findings
-- **All findings:** a plain table you can sort and filter by severity, host, check and confidence
+- **By fix:** one card per fix, like "Upgrade the glibc package, 8 findings, 1 host", most urgent first. Open it for how to fix it (each text once, with a Copy button) and the list of vulnerabilities it gets rid of. Searchable by fix title, vulnerability titles and CVE IDs
+- **By host:** each host, its open ports and its findings, searchable by address, hostname, open ports and service or product name
+- **All findings:** a table you can search by title, check/CVE ID or severity and filter by severity, confidence and type
 
 A short **since last scan** line at the top: "2 new, 3 fixed, 10 still open".
 

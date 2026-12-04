@@ -65,49 +65,17 @@
       </div>
       {{else}}
       <nav class="segmented" aria-label="Results">
-        <a href="/scans/{{.ID}}"{{if eq .Tab "hosts"}} aria-current="page"{{end}}>Hosts <span class="count">{{len .Hosts}}</span></a>
+        <a href="/scans/{{.ID}}"{{if eq .Tab "hosts"}} aria-current="page"{{end}}>Hosts <span class="count">{{.TotalHosts}}</span></a>
         <a href="/scans/{{.ID}}?tab=vulns"{{if eq .Tab "vulns"}} aria-current="page"{{end}}>Vulnerabilities <span class="count">{{.TotalVulns}}</span></a>
-        <a href="/scans/{{.ID}}?tab=fixes"{{if eq .Tab "fixes"}} aria-current="page"{{end}}>By Fix <span class="count">{{len .Fixes}}</span></a>
+        <a href="/scans/{{.ID}}?tab=fixes"{{if eq .Tab "fixes"}} aria-current="page"{{end}}>By Fix <span class="count">{{.TotalFixes}}</span></a>
       </nav>
-      {{if eq .Tab "hosts"}}
-      <div class="tableCard">
-        {{if .Hosts}}<table class="list">
-          <thead><tr><th>Host</th><th>Open ports</th><th class="wide">Findings</th></tr></thead>
-          <tbody>{{$id := .ID}}{{range .Hosts}}<tr class="rowLink">
-            <td><a href="/scans/{{$id}}/hosts/{{.Address}}"><strong class="mono">{{.Address}}</strong></a>{{if .Hostnames}}<small>{{join .Hostnames ", "}}</small>{{end}}{{if .Vendor}}<small>{{.Vendor}}</small>{{end}}</td>
-            <td>{{.Open}}</td>
-            <td>{{template "sevbar" .Counts}}</td>
-          </tr>{{end}}</tbody>
-        </table>{{else}}<p class="emptyRow">No hosts answered. If they block ping, set Host discovery to "Scan every address" under Discovery.</p>{{end}}
-      </div>
-      {{else if eq .Tab "fixes"}}
-      {{if .Fixes}}<p class="tabNote">Each fix below gets rid of every finding listed under it. Most urgent first.</p>
-      <div class="fixCards">{{$id := .ID}}{{range $i, $f := .Fixes}}
-        <details class="card fixCard"{{if eq $i 0}} open{{end}}>
-          <summary>
-            <span class="badge {{badgeClass .Severity}}">{{.Severity}}</span>
-            <span class="fixTitle"><strong>{{.Title}}</strong>{{if .KEV}} <span class="badge critical" title="Fixes a CVE attackers are using right now">known exploited</span>{{end}}</span>
-            <span class="fixMeta">{{.Findings}} {{if eq .Findings 1}}finding{{else}}findings{{end}} · {{.Hosts}} {{if eq .Hosts 1}}host{{else}}hosts{{end}}</span>
-          </summary>
-          <div class="fixBody">
-            <h3>How to fix</h3>
-            {{range .Steps}}<div class="fixStep">
-              <div>{{if .For}}<p class="fixFor">For {{.For}}</p>{{end}}<p>{{.Text}}</p></div>
-              <button type="button" class="copy" data-fix="{{.Text}}">Copy fix</button>
-            </div>{{else}}<p class="subtle">No fix guidance available.</p>{{end}}
-            <h3>Fixes {{len .Items}} {{if eq (len .Items) 1}}vulnerability{{else}}vulnerabilities{{end}}</h3>
-            <ul class="fixItems">{{range .Items}}<li>
-              <span class="badge {{badgeClass .Severity}}">{{.Severity}}</span>
-              <span class="fixItem"><a href="/scans/{{$id}}/vulns/{{.CheckID}}?from=fixes">{{.Title}}</a>{{if .KEV}} <span class="badge critical">known exploited</span>{{end}}</span>
-              {{if not $f.SameHosts}}<span class="fixHosts mono">{{join .Hosts ", "}}</span>{{end}}
-            </li>{{end}}</ul>
-            {{if .SameHosts}}<p class="fixOn">On <span class="mono">{{join .HostList ", "}}</span></p>{{end}}
-          </div>
-        </details>{{end}}
-      </div>{{else}}<div class="tableCard"><p class="emptyRow">No findings to group by fix.</p></div>{{end}}
-      {{else}}
-      <form class="findingFilters" method="get" action="/scans/{{.ID}}" aria-label="Filter vulnerabilities">
-        <input type="hidden" name="tab" value="vulns">
+      <form class="findingFilters" method="get" action="/scans/{{.ID}}" hx-get="/partials/scans/{{.ID}}" hx-target="#scanTabResults" hx-swap="innerHTML" hx-trigger="input changed delay:150ms from:#scanSearch, search from:#scanSearch, change from:select" aria-label="Search and filter {{.Tab}}">
+        {{if ne .Tab "hosts"}}<input type="hidden" name="tab" value="{{.Tab}}">{{end}}
+        <label class="searchLabel scanSearchLabel">
+          <span class="visuallyHidden">Search {{if eq .Tab "hosts"}}hosts{{else if eq .Tab "fixes"}}fixes{{else}}vulnerabilities{{end}}</span>
+          <input type="search" id="scanSearch" name="q" value="{{.Query}}" placeholder="{{if eq .Tab "hosts"}}Search by host, port, service or product{{else if eq .Tab "fixes"}}Search by fix, vulnerability or CVE ID{{else}}Search by title, check or CVE ID, or severity{{end}}">
+        </label>
+        {{if eq .Tab "vulns"}}
         <label class="filter{{if .Filters.Severity}} on{{end}}"><span>Severity</span>
           <select name="severity">
             <option value="">All</option>
@@ -133,21 +101,11 @@
             <option value="check"{{if eq .Filters.Kind "check"}} selected{{end}}>Checks</option>
           </select>
         </label>
+        {{end}}
         <noscript><button type="submit">Apply</button></noscript>
-        {{if .Filters.Active}}<a class="clearFilters" href="/scans/{{.ID}}?tab=vulns" title="Clear filters" aria-label="Clear filters"><svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m7 7 10 10M17 7 7 17"/></svg>Clear</a>
-        <span class="findingMatchCount">Showing {{len .Vulns}} of {{.TotalVulns}}</span>{{end}}
+        <span id="scanMatchMeta" class="scanMatchMeta">{{if .FilterActive}}<a class="clearFilters" href="{{.ClearURL}}" title="Clear filters" aria-label="Clear filters"><svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m7 7 10 10M17 7 7 17"/></svg>Clear</a><span class="findingMatchCount">Showing {{.ShownCount}} of {{.TotalCount}}</span>{{end}}</span>
       </form>
-      <div class="tableCard">
-        {{if .Vulns}}<table class="list">
-          <thead><tr><th class="narrow">Severity</th><th class="wide">Name</th><th>Hosts</th></tr></thead>
-          <tbody>{{$id := .ID}}{{$filters := .Filters.DetailQuery}}{{range .Vulns}}<tr class="rowLink">
-            <td><span class="badge {{badgeClass .Severity}}">{{.Severity}}</span></td>
-            <td><a href="/scans/{{$id}}/vulns/{{.CheckID}}{{$filters}}"><strong>{{.Title}}</strong></a>{{if .KEV}} <span class="badge critical" title="On CISA's list of vulnerabilities attackers are using right now">known exploited</span>{{end}}<small class="mono">{{.CheckID}}</small></td>
-            <td>{{.Hosts}}</td>
-          </tr>{{end}}</tbody>
-        </table>{{else}}<p class="emptyRow">{{if .Filters.Active}}No findings match these filters.{{else}}Nothing found. Every check that ran came back clean.{{end}}</p>{{end}}
-      </div>
-      {{end}}
+      <div id="scanTabResults" aria-live="polite">{{template "scan_tab_body" .}}</div>
       {{end}}{{/* PingOnly */}}
       {{end}}
       {{if .Errors}}

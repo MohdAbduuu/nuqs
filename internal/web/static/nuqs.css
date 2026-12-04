@@ -336,6 +336,9 @@ dialog .formError {margin-top:10px}
 .fixHosts {font-size:12px;color:var(--sub);text-align:right}
 @media(max-width:700px){.fixCard summary {grid-template-columns:auto 1fr auto}.fixMeta {grid-column:2/3}.fixItems li {grid-template-columns:auto 1fr}.fixHosts {grid-column:2/3;text-align:left}}
 .findingFilters {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0 12px}
+.scanSearchLabel {flex:1 1 220px;max-width:340px}
+.scanSearchLabel input {height:30px;font-size:13px}
+.scanMatchMeta {display:inline-flex;align-items:center;gap:8px;margin-left:auto}
 .findingFilters .filter {display:inline-flex;align-items:center;gap:2px;height:30px;padding:0 2px 0 11px;border-radius:7px;border:.5px solid var(--line);background:var(--panel);box-shadow:0 .5px 1px #0000001f;font-size:13px;color:var(--sub);cursor:pointer}
 .findingFilters .filter:hover {background:var(--hover)}
 .findingFilters .filter.on {border-color:var(--accent)}

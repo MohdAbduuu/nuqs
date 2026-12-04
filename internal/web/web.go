@@ -94,7 +94,7 @@ func New(svc *tools.Service, scans *tools.Scans, addr string) (*Handler, error) 
 			return template.URL(path + "?" + p.Link(page)) //nolint:gosec // built by url.Values.Encode
 		},
 	}
-	base, err := template.New("").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/parts.html", "templates/checks_library.html", "templates/cves_list.html", "templates/data_feeds.html")
+	base, err := template.New("").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/parts.html", "templates/checks_library.html", "templates/cves_list.html", "templates/data_feeds.html", "templates/scan_tab.html")
 	if err != nil {
 		return nil, fmt.Errorf("web: parse templates: %w", err)
 	}
@@ -174,6 +174,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /cves", h.cvesPage)
 	mux.HandleFunc("GET /partials/cves", h.cvesPartial)
 	mux.HandleFunc("GET /partials/checks", h.checksPartial)
+	mux.HandleFunc("GET /partials/scans/{id}", h.scanPartial)
 	mux.HandleFunc("GET /data", h.dataPage)
 	mux.HandleFunc("GET /partials/data", h.dataPartial)
 	mux.HandleFunc("POST /data/pick", h.dataPick)
@@ -453,15 +454,18 @@ type vulnRow struct {
 }
 
 type findingFilters struct {
+	Query      string
 	Severity   string
 	Confidence model.Confidence
 	Kind       string // "exploited" (known exploited CVEs), "cve" or "check", empty for all
 }
 
-func (f findingFilters) Active() bool { return f.Severity != "" || f.Confidence != "" || f.Kind != "" }
+func (f findingFilters) Active() bool {
+	return f.Query != "" || f.Severity != "" || f.Confidence != "" || f.Kind != ""
+}
 
 func readFindingFilters(query url.Values) findingFilters {
-	var filters findingFilters
+	filters := findingFilters{Query: strings.TrimSpace(query.Get("q"))}
 	if severity, err := model.ParseSeverity(query.Get("severity")); err == nil {
 		filters.Severity = severity.String()
 	}
@@ -476,9 +480,22 @@ func readFindingFilters(query url.Values) findingFilters {
 
 func (f findingFilters) matches(finding model.Finding) bool {
 	isCVE := advisory.IsCVE(finding.CheckID)
-	return (f.Severity == "" || finding.Severity.String() == f.Severity) &&
-		(f.Confidence == "" || finding.Confidence == f.Confidence) &&
-		(f.Kind == "" || f.Kind == "exploited" && finding.KEV || f.Kind == "cve" && isCVE || f.Kind == "check" && !isCVE)
+	if f.Severity != "" && finding.Severity.String() != f.Severity {
+		return false
+	}
+	if f.Confidence != "" && finding.Confidence != f.Confidence {
+		return false
+	}
+	if f.Kind != "" && !(f.Kind == "exploited" && finding.KEV || f.Kind == "cve" && isCVE || f.Kind == "check" && !isCVE) {
+		return false
+	}
+	if f.Query != "" {
+		term := strings.ToLower(f.Query)
+		return strings.Contains(strings.ToLower(finding.Title), term) ||
+			strings.Contains(strings.ToLower(finding.CheckID), term) ||
+			strings.Contains(strings.ToLower(finding.Severity.String()), term)
+	}
+	return true
 }
 
 func (f findingFilters) DetailQuery() string {
@@ -486,6 +503,9 @@ func (f findingFilters) DetailQuery() string {
 		return ""
 	}
 	query := url.Values{}
+	if f.Query != "" {
+		query.Set("q", f.Query)
+	}
 	if f.Severity != "" {
 		query.Set("severity", f.Severity)
 	}
@@ -496,6 +516,78 @@ func (f findingFilters) DetailQuery() string {
 		query.Set("kind", f.Kind)
 	}
 	return "?" + query.Encode()
+}
+
+func hostMatches(h model.Host, query string) bool {
+	term := strings.ToLower(strings.TrimSpace(query))
+	if term == "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(h.Address), term) ||
+		strings.Contains(strings.ToLower(h.Vendor), term) ||
+		strings.Contains(strings.ToLower(h.MAC), term) {
+		return true
+	}
+	for _, name := range h.Hostnames {
+		if strings.Contains(strings.ToLower(name), term) {
+			return true
+		}
+	}
+	for _, svc := range h.Services {
+		port := strconv.Itoa(svc.Port)
+		if strings.Contains(port, term) ||
+			strings.Contains(port+"/"+strings.ToLower(svc.Protocol), term) ||
+			strings.Contains(strings.ToLower(svc.Name), term) ||
+			strings.Contains(strings.ToLower(svc.Product), term) ||
+			strings.Contains(strings.ToLower(svc.Version), term) ||
+			strings.Contains(strings.ToLower(strings.TrimSpace(svc.Product+" "+svc.Version)), term) ||
+			strings.Contains(strings.ToLower(svc.CPE), term) {
+			return true
+		}
+	}
+	return false
+}
+
+func fixMatches(row fixRow, query string) bool {
+	term := strings.ToLower(strings.TrimSpace(query))
+	if term == "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(row.Title), term) ||
+		strings.Contains(strings.ToLower(row.SharedFix), term) ||
+		strings.Contains(strings.ToLower(row.Severity), term) {
+		return true
+	}
+	for _, h := range row.HostList {
+		if strings.Contains(strings.ToLower(h), term) {
+			return true
+		}
+	}
+	for _, step := range row.Steps {
+		if strings.Contains(strings.ToLower(step.Text), term) || strings.Contains(strings.ToLower(step.For), term) {
+			return true
+		}
+	}
+	for _, item := range row.Items {
+		if strings.Contains(strings.ToLower(item.Title), term) ||
+			strings.Contains(strings.ToLower(item.CheckID), term) ||
+			strings.Contains(strings.ToLower(item.Severity), term) {
+			return true
+		}
+		for _, h := range item.Hosts {
+			if strings.Contains(strings.ToLower(h), term) {
+				return true
+			}
+		}
+	}
+	for _, in := range row.Instructions {
+		if strings.Contains(strings.ToLower(in.Title), term) ||
+			strings.Contains(strings.ToLower(in.CheckID), term) ||
+			strings.Contains(strings.ToLower(in.Text), term) {
+			return true
+		}
+	}
+	return false
 }
 
 func groupFindings(findings []model.Finding, filters findingFilters) []vulnRow {
@@ -700,6 +792,7 @@ type detail struct{ Label, Value string }
 type scanData struct {
 	tools.Scan
 	Tab        string // "hosts", "vulns" or "fixes"
+	Query      string
 	Label      string
 	Class      string
 	CanDelete  bool
@@ -709,9 +802,86 @@ type scanData struct {
 	Vulns      []vulnRow
 	Fixes      []fixRow
 	Filters    findingFilters
+	TotalHosts int
 	TotalVulns int
+	TotalFixes int
 	Errors     []engine.CheckError
 	Details    []detail
+}
+
+func (d scanData) FilterActive() bool {
+	if d.Tab == "vulns" {
+		return d.Filters.Active()
+	}
+	return d.Query != ""
+}
+
+func (d scanData) ShownCount() int {
+	switch d.Tab {
+	case "fixes":
+		return len(d.Fixes)
+	case "vulns":
+		return len(d.Vulns)
+	default:
+		return len(d.Hosts)
+	}
+}
+
+func (d scanData) TotalCount() int {
+	switch d.Tab {
+	case "fixes":
+		return d.TotalFixes
+	case "vulns":
+		return d.TotalVulns
+	default:
+		return d.TotalHosts
+	}
+}
+
+func (d scanData) ClearURL() string {
+	switch d.Tab {
+	case "vulns":
+		return "/scans/" + d.ID + "?tab=vulns"
+	case "fixes":
+		return "/scans/" + d.ID + "?tab=fixes"
+	default:
+		return "/scans/" + d.ID
+	}
+}
+
+func (d scanData) CanonicalURL() string {
+	q := url.Values{}
+	if d.Tab == "vulns" || d.Tab == "fixes" {
+		q.Set("tab", d.Tab)
+	}
+	if d.Query != "" {
+		q.Set("q", d.Query)
+	}
+	if d.Tab == "vulns" {
+		if d.Filters.Severity != "" {
+			q.Set("severity", d.Filters.Severity)
+		}
+		if d.Filters.Confidence != "" {
+			q.Set("confidence", string(d.Filters.Confidence))
+		}
+		if d.Filters.Kind != "" {
+			q.Set("kind", d.Filters.Kind)
+		}
+	}
+	if len(q) == 0 {
+		return "/scans/" + d.ID
+	}
+	return "/scans/" + d.ID + "?" + q.Encode()
+}
+
+func (d scanData) FixQuery() string {
+	if d.Query == "" {
+		return "?from=fixes"
+	}
+	q := url.Values{}
+	q.Set("from", "fixes")
+	q.Set("q", d.Query)
+	return "?" + q.Encode()
 }
 
 func (h *Handler) canDeleteScan(r *http.Request, s tools.Scan) bool {
@@ -728,14 +898,17 @@ func (h *Handler) canDeleteScan(r *http.Request, s tools.Scan) bool {
 	return p.IsAdmin() || (s.StartedBy != "" && strings.EqualFold(s.StartedBy, p.Username))
 }
 
-func (h *Handler) scanPage(w http.ResponseWriter, r *http.Request) {
-	s, ok := h.Scans.Get(r.PathValue("id"))
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	data := scanData{Scan: s, Tab: "hosts", Label: statusLabel(s), Class: statusClass(s), CanDelete: h.canDeleteScan(r, s), Counts: countOf(s.Report)}
+func (h *Handler) buildScanData(r *http.Request, s tools.Scan) scanData {
 	query := r.URL.Query()
+	data := scanData{
+		Scan:      s,
+		Tab:       "hosts",
+		Query:     strings.TrimSpace(query.Get("q")),
+		Label:     statusLabel(s),
+		Class:     statusClass(s),
+		CanDelete: h.canDeleteScan(r, s),
+		Counts:    countOf(s.Report),
+	}
 	if query.Get("tab") == "vulns" {
 		data.Tab = "vulns"
 		data.Filters = readFindingFilters(query)
@@ -746,8 +919,23 @@ func (h *Handler) scanPage(w http.ResponseWriter, r *http.Request) {
 	data.Details = scanDetails(s)
 	if rep := s.Report; rep != nil {
 		data.Errors = rep.Errors
-		data.Fixes = groupByFix(rep.Findings, h.Service.Checks())
+		allFixes := groupByFix(rep.Findings, h.Service.Checks())
+		data.TotalFixes = len(allFixes)
+		if data.Tab == "fixes" && data.Query != "" {
+			for _, row := range allFixes {
+				if fixMatches(row, data.Query) {
+					data.Fixes = append(data.Fixes, row)
+				}
+			}
+		} else {
+			data.Fixes = allFixes
+		}
+
+		data.TotalHosts = len(rep.Hosts)
 		for _, host := range rep.Hosts {
+			if data.Tab == "hosts" && data.Query != "" && !hostMatches(host, data.Query) {
+				continue
+			}
 			row := hostRow{Address: host.Address, Hostnames: host.Hostnames, MAC: host.MAC, Vendor: host.Vendor, Open: len(host.Services)}
 			for _, f := range rep.Findings {
 				if f.Host == host.Address {
@@ -767,11 +955,37 @@ func (h *Handler) scanPage(w http.ResponseWriter, r *http.Request) {
 				cmp.Compare(b.Counts.Total(), a.Counts.Total()), cmp.Compare(a.Address, b.Address))
 		})
 	}
+	return data
+}
+
+func (h *Handler) scanPage(w http.ResponseWriter, r *http.Request) {
+	s, ok := h.Scans.Get(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	data := h.buildScanData(r, s)
 	h.render(w, r, "scan.html", page{
 		Title: s.Name, Nav: "scans",
 		Crumbs: []crumb{{Label: "Scans", Href: "/scans"}, {Label: s.Name}},
 		Data:   data,
 	})
+}
+
+func (h *Handler) scanPartial(w http.ResponseWriter, r *http.Request) {
+	s, ok := h.Scans.Get(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	data := h.buildScanData(r, s)
+	var buf bytes.Buffer
+	if err := h.parts.ExecuteTemplate(&buf, "scan_tab.html", data); err != nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("HX-Replace-Url", data.CanonicalURL())
+	writeHTML(w, buf.Bytes())
 }
 
 func (h *Handler) printPage(w http.ResponseWriter, r *http.Request) {
@@ -966,6 +1180,9 @@ func (h *Handler) findingPage(w http.ResponseWriter, r *http.Request) {
 	curID, _ := strconv.ParseInt(s.ID, 10, 64)
 	data := findingData{ScanID: s.ID, CurrentScanID: curID, ScanName: s.Name, CheckID: id}
 	filters := readFindingFilters(r.URL.Query())
+	if r.URL.Query().Get("from") == "fixes" {
+		filters.Query = ""
+	}
 	hostNames, svcDetails := indexReportServices(s.Report.Hosts)
 	hosts := map[string]bool{}
 	var findingIDs []string
@@ -1014,6 +1231,9 @@ func (h *Handler) findingPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("from") == "fixes" {
 		back = "/scans/" + s.ID + "?tab=fixes"
+		if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+			back += "&q=" + url.QueryEscape(q)
+		}
 	}
 	if c, ok := h.Service.CheckByID(id); ok {
 		data.HasCheck = true
