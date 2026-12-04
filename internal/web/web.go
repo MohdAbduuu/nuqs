@@ -486,8 +486,19 @@ func (f findingFilters) matches(finding model.Finding) bool {
 	if f.Confidence != "" && finding.Confidence != f.Confidence {
 		return false
 	}
-	if f.Kind != "" && !(f.Kind == "exploited" && finding.KEV || f.Kind == "cve" && isCVE || f.Kind == "check" && !isCVE) {
-		return false
+	switch f.Kind {
+	case "exploited":
+		if !finding.KEV {
+			return false
+		}
+	case "cve":
+		if !isCVE {
+			return false
+		}
+	case "check":
+		if isCVE {
+			return false
+		}
 	}
 	if f.Query != "" {
 		term := strings.ToLower(f.Query)
