@@ -516,3 +516,14 @@ if (exportMenu) {
     if (!exportMenu.contains(event.target)) exportMenu.open = false;
   });
 }
+
+// Expand/collapse long vulnerability lists inside By Fix cards.
+document.addEventListener("click", event => {
+  const btn = event.target.closest(".fixShowMore");
+  if (!btn) return;
+  const list = btn.previousElementSibling;
+  if (!list || !list.classList.contains("fixItemsMore")) return;
+  const expanded = list.classList.toggle("expanded");
+  btn.setAttribute("aria-expanded", String(expanded));
+  btn.textContent = expanded ? "Show fewer" : "Show all " + (btn.dataset.total || "");
+});

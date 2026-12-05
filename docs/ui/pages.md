@@ -48,7 +48,7 @@ Two steps, the usual scanner flow:
 
 The main screen. Three tabs:
 
-- **By fix:** one card per fix, like "Upgrade the glibc package, 8 findings, 1 host", most urgent first. Open it for how to fix it (each text once, with a Copy button) and the list of vulnerabilities it gets rid of
+- **By fix:** one card per fix, like "Upgrade the glibc package, 8 findings, 1 host", most urgent first. Opening a card shows the shared fix (and for CVE groups, the highest version that fixes all of them) in its own block with a Copy button, followed by compact finding rows (`host:port`, severity, known exploited badge, and any per-finding fix that differs), collapsing after 10 items with a **Show all** toggle
 - **By host:** each host, its open ports and its findings
 - **All findings:** a plain table you can sort and filter by severity, host, check and confidence
 

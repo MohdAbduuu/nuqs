@@ -33,6 +33,7 @@ import (
 	"github.com/nuqs-org/nuqs/internal/model"
 	"github.com/nuqs-org/nuqs/internal/output"
 	"github.com/nuqs-org/nuqs/internal/tools"
+	"github.com/nuqs-org/nuqs/internal/version"
 )
 
 //go:embed templates/*.html static/*
@@ -695,9 +696,15 @@ type fixInstruction struct {
 	CheckID, Title, Text string
 }
 
+// fixCollapseLimit is how many vulnerabilities are shown before collapsing
+// the rest behind a "Show all N" toggle.
+const fixCollapseLimit = 10
+
 type fixRow struct {
 	KEV          bool // one of its findings is a known exploited CVE
 	SharedFix    string
+	PrimaryFix   string // single shared fix shown in the top block with one Copy button
+	FixedVersion string // for CVE groups, the highest version that fixes all items
 	Title        string
 	Severity     string
 	Findings     int
@@ -707,6 +714,8 @@ type fixRow struct {
 	Instructions []fixInstruction
 	Steps        []fixStep // what to do, each text once
 	Items        []fixItem // what it fixes, most urgent first
+	VisibleItems []fixItem // first fixCollapseLimit items
+	HiddenItems  []fixItem // remaining items collapsed behind "Show all N"
 }
 
 // fixStep is one thing to do.
@@ -720,6 +729,9 @@ type fixItem struct {
 	CheckID, Title, Severity string
 	KEV                      bool
 	Hosts                    []string
+	Targets                  []string // host:port (or host when port is 0), sorted
+	Fix                      string   // set only when different from the group's PrimaryFix
+	rawFix                   string
 	rank                     model.Severity
 }
 
@@ -770,6 +782,7 @@ func groupByFix(findings []model.Finding, checks []check.Check) []fixRow {
 	type fixKey struct{ remediation, check string }
 	type group struct {
 		row          fixRow
+		isCVE        bool
 		highest      model.Severity
 		hosts        map[string]bool
 		instructions map[fixInstruction]bool
@@ -779,10 +792,12 @@ func groupByFix(findings []model.Finding, checks []check.Check) []fixRow {
 	for _, finding := range findings {
 		info := metadata[finding.CheckID]
 		key := fixKey{remediation: info.RemediationID}
+		isCVE := advisory.IsCVE(finding.CheckID)
 		if key.remediation == "" && finding.Remediation != "" {
 			// CVE findings: one upgrade fixes every CVE of a product.
 			key.remediation = "cve:" + finding.Remediation
 			info.RemediationTitle = finding.Remediation
+			isCVE = true
 		}
 		if key.remediation == "" {
 			key.check = finding.CheckID
@@ -793,22 +808,32 @@ func groupByFix(findings []model.Finding, checks []check.Check) []fixRow {
 			if title == "" {
 				title = finding.Title
 			}
-			g = &group{row: fixRow{Title: title, SharedFix: info.RemediationFix}, highest: finding.Severity, hosts: map[string]bool{}, instructions: map[fixInstruction]bool{}, items: map[string]*fixItem{}}
+			g = &group{row: fixRow{Title: title, SharedFix: info.RemediationFix}, isCVE: isCVE, highest: finding.Severity, hosts: map[string]bool{}, instructions: map[fixInstruction]bool{}, items: map[string]*fixItem{}}
 			groups[key] = g
 		}
+		g.isCVE = g.isCVE || isCVE
 		g.highest = max(g.highest, finding.Severity)
 		g.row.KEV = g.row.KEV || finding.KEV
 		g.row.Findings++
 		g.hosts[finding.Host] = true
 		item := g.items[finding.CheckID]
 		if item == nil {
-			item = &fixItem{CheckID: finding.CheckID, Title: finding.Title, rank: finding.Severity}
+			item = &fixItem{CheckID: finding.CheckID, Title: finding.Title, rawFix: strings.TrimSpace(finding.Fix), rank: finding.Severity}
 			g.items[finding.CheckID] = item
+		} else if item.rawFix == "" && finding.Fix != "" {
+			item.rawFix = strings.TrimSpace(finding.Fix)
 		}
 		item.rank = max(item.rank, finding.Severity)
 		item.KEV = item.KEV || finding.KEV
 		if !slices.Contains(item.Hosts, finding.Host) {
 			item.Hosts = append(item.Hosts, finding.Host)
+		}
+		target := finding.Host
+		if finding.Port > 0 {
+			target = fmt.Sprintf("%s:%d", finding.Host, finding.Port)
+		}
+		if target != "" && !slices.Contains(item.Targets, target) {
+			item.Targets = append(item.Targets, target)
 		}
 		instruction := fixInstruction{CheckID: finding.CheckID, Title: finding.Title, Text: finding.Fix}
 		if !g.instructions[instruction] {
@@ -824,19 +849,41 @@ func groupByFix(findings []model.Finding, checks []check.Check) []fixRow {
 			g.row.HostList = append(g.row.HostList, h)
 		}
 		slices.Sort(g.row.HostList)
+		slices.SortFunc(g.row.Instructions, func(a, b fixInstruction) int {
+			return cmp.Or(cmp.Compare(a.Title, b.Title), cmp.Compare(a.CheckID, b.CheckID), cmp.Compare(a.Text, b.Text))
+		})
+		g.row.Steps = fixSteps(g.row)
+		g.row.PrimaryFix = g.row.SharedFix
+		if g.row.PrimaryFix == "" && len(g.row.Steps) == 1 {
+			g.row.PrimaryFix = g.row.Steps[0].Text
+		}
+		if g.isCVE {
+			if verLabel, bestFix := highestCVEVersionFix(g.row.Steps); verLabel != "" {
+				g.row.FixedVersion = verLabel
+				if g.row.PrimaryFix == "" {
+					g.row.PrimaryFix = bestFix
+				}
+			}
+		}
 		for _, item := range g.items {
 			item.Severity = item.rank.String()
 			slices.Sort(item.Hosts)
+			slices.Sort(item.Targets)
+			if item.rawFix != "" && item.rawFix != g.row.PrimaryFix {
+				item.Fix = item.rawFix
+			}
 			g.row.Items = append(g.row.Items, *item)
 		}
 		slices.SortFunc(g.row.Items, func(a, b fixItem) int {
 			return cmp.Or(kevFirst(a.KEV, b.KEV), cmp.Compare(b.rank, a.rank), cmp.Compare(a.Title, b.Title))
 		})
-		slices.SortFunc(g.row.Instructions, func(a, b fixInstruction) int {
-			return cmp.Or(cmp.Compare(a.Title, b.Title), cmp.Compare(a.CheckID, b.CheckID), cmp.Compare(a.Text, b.Text))
-		})
 		g.row.SameHosts = !slices.ContainsFunc(g.row.Items, func(it fixItem) bool { return len(it.Hosts) != len(g.row.HostList) })
-		g.row.Steps = fixSteps(g.row)
+		if len(g.row.Items) > fixCollapseLimit {
+			g.row.VisibleItems = g.row.Items[:fixCollapseLimit]
+			g.row.HiddenItems = g.row.Items[fixCollapseLimit:]
+		} else {
+			g.row.VisibleItems = g.row.Items
+		}
 		rows = append(rows, g.row)
 	}
 	slices.SortFunc(rows, func(a, b fixRow) int {
@@ -844,6 +891,63 @@ func groupByFix(findings []model.Finding, checks []check.Check) []fixRow {
 			cmp.Compare(a.Title, b.Title), cmp.Compare(a.Instructions[0].CheckID, b.Instructions[0].CheckID))
 	})
 	return rows
+}
+
+// highestCVEVersionFix extracts the newest target version from a CVE group's
+// upgrade steps (e.g. "Upgrade MySQL to 8.0.39 or later." -> "8.0.39 or later").
+func highestCVEVersionFix(steps []fixStep) (label, bestFix string) {
+	var bestVer string
+	for _, s := range steps {
+		v, l := extractFixedVersion(s.Text)
+		if v == "" {
+			continue
+		}
+		if bestVer == "" {
+			bestVer, label, bestFix = v, l, s.Text
+			continue
+		}
+		if compareFixVersions(v, bestVer) > 0 {
+			bestVer, label, bestFix = v, l, s.Text
+		}
+	}
+	return label, bestFix
+}
+
+// extractFixedVersion parses the target version out of standard Nuqs CVE fix
+// messages like "Upgrade X to 9.8 or later." or "Upgrade X to a version newer than 1.20.0.".
+func extractFixedVersion(text string) (ver, label string) {
+	if _, after, ok := strings.Cut(text, " to a version newer than "); ok {
+		v := trimVersionToken(after)
+		if v != "" {
+			return v, "newer than " + v
+		}
+	}
+	if _, after, ok := strings.Cut(text, " to "); ok {
+		if before, _, ok := strings.Cut(after, " or later"); ok {
+			v := trimVersionToken(before)
+			if v != "" {
+				return v, v + " or later"
+			}
+		}
+	}
+	return "", ""
+}
+
+func compareFixVersions(a, b string) int {
+	for _, scheme := range version.All() {
+		if c, err := scheme.Compare(a, b); err == nil {
+			return c
+		}
+	}
+	return cmp.Compare(a, b)
+}
+
+func trimVersionToken(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexAny(s, " \t\r\n,:;"); idx >= 0 {
+		s = s[:idx]
+	}
+	return strings.TrimRight(s, ".")
 }
 
 type detail struct{ Label, Value string }

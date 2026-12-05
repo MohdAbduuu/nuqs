@@ -90,18 +90,45 @@
             <span class="fixMeta">{{.Findings}} {{if eq .Findings 1}}finding{{else}}findings{{end}} · {{.Hosts}} {{if eq .Hosts 1}}host{{else}}hosts{{end}}</span>
           </summary>
           <div class="fixBody">
-            <h3>How to fix</h3>
-            {{range .Steps}}<div class="fixStep">
-              <div>{{if .For}}<p class="fixFor">For {{.For}}</p>{{end}}<p>{{.Text}}</p></div>
-              <button type="button" class="copy" data-fix="{{.Text}}">Copy fix</button>
-            </div>{{else}}<p class="subtle">No fix guidance available.</p>{{end}}
-            <h3>Fixes {{len .Items}} {{if eq (len .Items) 1}}vulnerability{{else}}vulnerabilities{{end}}</h3>
-            <ul class="fixItems">{{range .Items}}<li>
-              <span class="badge {{badgeClass .Severity}}">{{.Severity}}</span>
-              <span class="fixItem"><a href="/scans/{{$id}}/vulns/{{.CheckID}}?from=fixes">{{.Title}}</a>{{if .KEV}} <span class="badge critical">known exploited</span>{{end}}</span>
-              {{if not $f.SameHosts}}<span class="fixHosts mono">{{join .Hosts ", "}}</span>{{end}}
-            </li>{{end}}</ul>
-            {{if .SameHosts}}<p class="fixOn">On <span class="mono">{{join .HostList ", "}}</span></p>{{end}}
+            <div class="fixBlock">
+              <div class="fixBlockHead">
+                <h3>How to fix</h3>
+                {{if .FixedVersion}}<span class="fixVersion mono">Fixes all · {{.FixedVersion}}</span>{{end}}
+              </div>
+              {{if .PrimaryFix}}
+              <div class="fixStep">
+                <p class="fixStepText">{{.PrimaryFix}}</p>
+                <button type="button" class="copy" data-fix="{{.PrimaryFix}}">Copy fix</button>
+              </div>
+              {{else if .Steps}}
+              {{range .Steps}}<div class="fixStep">
+                <div>{{if .For}}<p class="fixFor">For {{.For}}</p>{{end}}<p class="fixStepText">{{.Text}}</p></div>
+                <button type="button" class="copy" data-fix="{{.Text}}">Copy fix</button>
+              </div>{{end}}
+              {{else}}<p class="subtle">No fix guidance available.</p>{{end}}
+            </div>
+            <div class="fixListSection">
+              <h3>Fixes {{len .Items}} {{if eq (len .Items) 1}}vulnerability{{else}}vulnerabilities{{end}}</h3>
+              <ul class="fixItems">{{range .VisibleItems}}<li>
+                <span class="badge {{badgeClass .Severity}}">{{.Severity}}</span>
+                <div class="fixItem">
+                  <div class="fixItemHead"><a href="/scans/{{$id}}/vulns/{{.CheckID}}?from=fixes">{{.Title}}</a>{{if .KEV}} <span class="badge critical">known exploited</span>{{end}}</div>
+                  {{if .Fix}}<p class="fixItemFix">{{.Fix}}</p>{{end}}
+                </div>
+                <span class="fixHosts mono">{{join .Targets ", "}}</span>
+              </li>{{end}}</ul>
+              {{if .HiddenItems}}
+              <ul class="fixItems fixItemsMore">{{range .HiddenItems}}<li>
+                <span class="badge {{badgeClass .Severity}}">{{.Severity}}</span>
+                <div class="fixItem">
+                  <div class="fixItemHead"><a href="/scans/{{$id}}/vulns/{{.CheckID}}?from=fixes">{{.Title}}</a>{{if .KEV}} <span class="badge critical">known exploited</span>{{end}}</div>
+                  {{if .Fix}}<p class="fixItemFix">{{.Fix}}</p>{{end}}
+                </div>
+                <span class="fixHosts mono">{{join .Targets ", "}}</span>
+              </li>{{end}}</ul>
+              <button type="button" class="linkButton fixShowMore" data-total="{{len .Items}}" aria-expanded="false">Show all {{len .Items}}</button>
+              {{end}}
+            </div>
           </div>
         </details>{{end}}
       </div>{{else}}<div class="tableCard"><p class="emptyRow">No findings to group by fix.</p></div>{{end}}
