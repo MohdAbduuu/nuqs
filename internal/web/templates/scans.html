@@ -1,5 +1,5 @@
 <!-- Scans: the home page, every scan with its status and what it found. -->
-{{define "actions"}}<a class="button primary" href="/scans/new">New scan</a>{{end}}
+{{define "actions"}}{{with .Data}}{{if .CanCompare}}<a class="button" href="/scans/compare">Compare</a>{{end}}{{end}}<a class="button primary" href="/scans/new">New scan</a>{{end}}
 {{define "content"}}{{with .Data}}
 <section class="page" {{if .Running}}data-watch="{{.Running}}"{{end}}>
   <div class="pageHead"><h1>Scans</h1></div>
@@ -12,7 +12,7 @@
         <td><a href="/scans/{{.ID}}"><strong>{{.Name}}</strong></a><small>{{join .Targets ", "}}</small></td>
         <td>{{.KindName}}</td>
         <td><span class="statusPill {{.Class}}"{{if eq .Status "running"}} id="statusLabel"{{end}}>{{.Label}}</span></td>
-        <td>{{if eq .Status "running"}}<span class="none">—</span>{{else if .Settings.PingOnly}}{{if .Report}}{{len .Report.Hosts}} {{if eq (len .Report.Hosts) 1}}host{{else}}hosts{{end}} up{{end}}{{else}}{{template "counts" .Counts}}{{end}}</td>
+        <td>{{if eq .Status "running"}}<span class="none">—</span>{{else if .Settings.PingOnly}}{{if or .Report (gt .HostCount 0)}}{{.HostCount}} {{if eq .HostCount 1}}host{{else}}hosts{{end}} up{{end}}{{else}}{{template "counts" .Counts}}{{end}}</td>
         <td class="mono">{{clock .Started}}{{if .StartedBy}}<small>by {{.StartedBy}}</small>{{end}}</td>
       </tr>{{end}}
       </tbody>

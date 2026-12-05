@@ -1,0 +1,136 @@
+<!-- Compare scans: pick any two scans or compare with the last scan of the same targets. -->
+{{define "actions"}}{{with .Data}}{{if .NewID}}<button type="button" id="runAgain" data-id="{{.NewID}}">Run again</button>{{end}}{{end}}<a class="button primary" href="/scans/new">New scan</a>{{end}}
+{{define "content"}}{{with .Data}}
+<section class="page">
+  <div class="pageHead">
+    <h1>Compare scans</h1>
+    <p>See what is new, fixed, still open or not checked between two saved scans.</p>
+  </div>
+  <p class="formError" id="runAgainError" role="alert" hidden></p>
+  {{if .NoStore}}
+  <div class="emptyState">
+    <h2>Comparing needs saved scans</h2>
+    <p>Start Nuqs with saved scans enabled to compare history.</p>
+  </div>
+  {{else if lt (len .Scans) 2}}
+  <div class="emptyState">
+    <h2>Not enough scans to compare</h2>
+    <p>{{.Notice}}</p>
+    <div class="emptyActions">
+      <a class="button primary" href="/scans/new">New scan</a>
+      <a class="button" href="/scans">Back to Scans</a>
+    </div>
+  </div>
+  {{else}}
+  <form id="compareForm" class="card comparePicker" method="get" action="/scans/compare">
+    <div class="compareFields">
+      <label class="field">Newer scan
+        <select id="compareNew" name="scan">
+          {{range .Scans}}<option value="{{.ID}}" data-name="{{.Name}}"{{if eq .ID $.Data.NewID}} selected{{end}}>#{{.ID}} · {{.Name}} · {{clock .Started}}</option>{{end}}
+        </select>
+      </label>
+      <label class="field">Compare with
+        <select id="compareOld" name="with">
+          <option value=""{{if eq .OldID ""}} selected{{end}}>Last scan of the same targets</option>
+          {{range .Scans}}<option value="{{.ID}}" data-name="{{.Name}}"{{if eq .ID $.Data.OldID}} selected{{end}}>#{{.ID}} · {{.Name}} · {{clock .Started}}</option>{{end}}
+        </select>
+      </label>
+      <button type="submit" class="primary">Compare</button>
+    </div>
+  </form>
+
+  <div id="compareResults" aria-live="polite">
+    {{if .Notice}}
+    <div class="card"><p class="subtle">{{.Notice}}</p></div>
+    {{else if .HasDiff}}
+    <div class="card compareSummaryCard">
+      <div class="comparePair">
+        <div>
+          <span class="subtle small">Comparing</span>
+          <p class="compareHeading"><a href="/scans/{{.NewScan.ID}}"><strong>{{.NewScan.Name}}</strong> <span class="mono subtle">#{{.NewScan.ID}}</span></a> <span class="subtle">against</span> <a href="/scans/{{.OldScan.ID}}"><strong>{{.OldScan.Name}}</strong> <span class="mono subtle">#{{.OldScan.ID}}</span></a></p>
+          <p class="small subtle"><span class="mono">{{clock .OldScan.Started}}</span> → <span class="mono">{{clock .NewScan.Started}}</span></p>
+        </div>
+        <div class="comparePills">
+          <span class="diffPill added">{{len .Added}} new</span>
+          <span class="diffPill fixed">{{len .Fixed}} fixed</span>
+          <span class="diffPill open">{{len .Open}} still open</span>
+          {{if .NotChecked}}<span class="diffPill unchecked">{{len .NotChecked}} not checked</span>{{end}}
+        </div>
+      </div>
+    </div>
+
+    {{if .Notes}}
+    <div class="card warnCard" role="status">
+      <h2>Comparison notes</h2>
+      <ul class="errorList">{{range .Notes}}<li>{{.}}</li>{{end}}</ul>
+    </div>
+    {{end}}
+
+    <div class="diffSections">
+      <section class="diffGroup">
+        <h2 class="groupTitle">New findings ({{len .Added}})</h2>
+        <div class="tableCard">
+          {{if .Added}}<table class="list">
+            <thead><tr><th class="narrow">Severity</th><th class="wide">Finding</th><th>Target</th><th>First seen</th></tr></thead>
+            <tbody>{{range .Added}}<tr class="rowLink">
+              <td><span class="badge {{badgeClass .Severity}}">{{.Severity}}</span></td>
+              <td><a href="{{.Href}}"><strong>{{.Title}}</strong></a>{{if .KEV}} <span class="badge critical">known exploited</span>{{end}}<small class="mono">{{.CheckID}}</small></td>
+              <td class="mono">{{.Host}}{{if .Port}}:{{.Port}}{{end}}</td>
+              <td class="mono small">{{if not .FirstSeen.IsZero}}{{clock .FirstSeen}}{{else}}—{{end}}</td>
+            </tr>{{end}}</tbody>
+          </table>{{else}}<p class="emptyRow">No new findings since the earlier scan.</p>{{end}}
+        </div>
+      </section>
+
+      <section class="diffGroup">
+        <h2 class="groupTitle">Fixed ({{len .Fixed}})</h2>
+        <div class="tableCard">
+          {{if .Fixed}}<table class="list">
+            <thead><tr><th class="narrow">Severity</th><th class="wide">Finding</th><th>Target</th><th>Why</th></tr></thead>
+            <tbody>{{range .Fixed}}<tr class="rowLink">
+              <td><span class="badge {{badgeClass .Severity}}">{{.Severity}}</span></td>
+              <td><a href="{{.Href}}"><strong>{{.Title}}</strong></a>{{if .KEV}} <span class="badge critical">known exploited</span>{{end}}<small class="mono">{{.CheckID}}</small></td>
+              <td class="mono">{{.Host}}{{if .Port}}:{{.Port}}{{end}}</td>
+              <td><span class="diffReason fixed">{{.Reason}}</span></td>
+            </tr>{{end}}</tbody>
+          </table>{{else}}<p class="emptyRow">Nothing was fixed between these scans.</p>{{end}}
+        </div>
+      </section>
+
+      <section class="diffGroup">
+        <h2 class="groupTitle">Still open ({{len .Open}})</h2>
+        <div class="tableCard">
+          {{if .Open}}<table class="list">
+            <thead><tr><th class="narrow">Severity</th><th class="wide">Finding</th><th>Target</th><th>First seen</th></tr></thead>
+            <tbody>{{range .Open}}<tr class="rowLink">
+              <td><span class="badge {{badgeClass .Severity}}">{{.Severity}}</span></td>
+              <td><a href="{{.Href}}"><strong>{{.Title}}</strong></a>{{if .KEV}} <span class="badge critical">known exploited</span>{{end}}<small class="mono">{{.CheckID}}</small></td>
+              <td class="mono">{{.Host}}{{if .Port}}:{{.Port}}{{end}}</td>
+              <td class="mono small">{{if not .FirstSeen.IsZero}}{{clock .FirstSeen}}{{else}}—{{end}}</td>
+            </tr>{{end}}</tbody>
+          </table>{{else}}<p class="emptyRow">No findings stayed open between these scans.</p>{{end}}
+        </div>
+      </section>
+
+      {{if .NotChecked}}
+      <section class="diffGroup">
+        <h2 class="groupTitle">Not checked ({{len .NotChecked}})</h2>
+        <div class="tableCard">
+          <table class="list">
+            <thead><tr><th class="narrow">Severity</th><th class="wide">Finding</th><th>Target</th><th>Reason</th></tr></thead>
+            <tbody>{{range .NotChecked}}<tr class="rowLink">
+              <td><span class="badge {{badgeClass .Severity}}">{{.Severity}}</span></td>
+              <td><a href="{{.Href}}"><strong>{{.Title}}</strong></a>{{if .KEV}} <span class="badge critical">known exploited</span>{{end}}<small class="mono">{{.CheckID}}</small></td>
+              <td class="mono">{{.Host}}{{if .Port}}:{{.Port}}{{end}}</td>
+              <td><span class="diffReason unchecked">{{.Reason}}</span></td>
+            </tr>{{end}}</tbody>
+          </table>
+        </div>
+      </section>
+      {{end}}
+    </div>
+    {{end}}
+  </div>
+  {{end}}
+</section>
+{{end}}{{end}}

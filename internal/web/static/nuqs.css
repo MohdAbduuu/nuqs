@@ -370,6 +370,28 @@ dialog .formError {margin-top:10px}
 .tlStatus.fixed::before {background:var(--ok)}
 .tlStatus.not_checked::before,.tlStatus.not_found::before {background:var(--sub)}
 
+/* Scan comparison and "since last scan" summary. */
+.compareFields {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:end}
+.compareFields button {height:32px}
+#compareResults {display:grid;gap:16px}
+.comparePair,.sinceLastRow {display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.compareHeading {font-size:15px;margin:2px 0}
+.compareHeading a {text-decoration:none}
+.compareHeading a:hover {text-decoration:underline;text-underline-offset:3px}
+.comparePills {display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.diffPill {display:inline-flex;align-items:center;font:600 12px/1.6 var(--mono);padding:2px 9px;border-radius:999px;border:.5px solid var(--line);color:var(--sub)}
+.diffPill.added {color:var(--critical);border-color:color-mix(in srgb,var(--critical) 45%,var(--line));background:color-mix(in srgb,var(--critical) 10%,transparent)}
+.diffPill.fixed {color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--line));background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.diffPill.open {color:var(--medium);border-color:color-mix(in srgb,var(--medium) 45%,var(--line));background:color-mix(in srgb,var(--medium) 10%,transparent)}
+.diffPill.unchecked {color:var(--sub)}
+.diffSections {display:grid;gap:16px}
+.diffGroup {display:grid;gap:8px}
+.diffReason {display:inline-flex;align-items:center;font-size:12px;font-weight:500;padding:2px 8px;border-radius:6px}
+.diffReason.fixed {color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.diffReason.unchecked {color:var(--medium);background:color-mix(in srgb,var(--medium) 12%,transparent)}
+.sinceLastCard {padding:14px 18px}
+@media(max-width:740px){.compareFields {grid-template-columns:1fr}}
+
 /* CVE library. */
 .checkToggle {display:flex;align-items:center;gap:6px;font-size:13px;color:var(--sub);height:36px}
 .cveCount {margin:14px 0 8px}

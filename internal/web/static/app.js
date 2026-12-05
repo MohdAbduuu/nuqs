@@ -516,3 +516,208 @@ if (exportMenu) {
     if (!exportMenu.contains(event.target)) exportMenu.open = false;
   });
 }
+
+// "Run again" starts a new scan with the same settings and opens its live page.
+const runAgain = byId("runAgain");
+if (runAgain) {
+  runAgain.onclick = async () => {
+    const errBox = byId("runAgainError");
+    if (errBox) { errBox.textContent = ""; errBox.hidden = true; }
+    runAgain.disabled = true;
+    runAgain.textContent = "Starting…";
+    try {
+      const response = await fetch("/api/scans/" + encodeURIComponent(runAgain.dataset.id) + "/rerun", {method: "POST"});
+      if (response.status === 401) { location.href = "/login"; return; }
+      if (!response.ok) throw new Error((await response.text()).trim() || "The scan couldn't start.");
+      location.href = response.headers.get("Location") || "/scans";
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = err.message || "The scan couldn't start.";
+        errBox.hidden = false;
+      }
+      runAgain.disabled = false;
+      runAgain.textContent = "Run again";
+    }
+  };
+}
+
+// Compare scans picker: fetches GET /api/scans/{id}/diff?with=<id> and renders results live.
+const compareForm = byId("compareForm");
+if (compareForm) {
+  const newSel = byId("compareNew");
+  const oldSel = byId("compareOld");
+  const resultsEl = byId("compareResults");
+  const sevClasses = new Set(["critical", "high", "medium", "low", "info"]);
+  const badgeFor = sev => sevClasses.has(sev) ? sev : "info";
+  const formatClock = iso => {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    return d.toLocaleString(undefined, {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false});
+  };
+  const optionName = (sel, id) => {
+    const opt = Array.from(sel.options).find(o => o.value === String(id));
+    return opt?.dataset.name || ("Scan #" + id);
+  };
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const showNotice = msg => {
+    const card = el("div", "card");
+    card.appendChild(el("p", "subtle", msg));
+    resultsEl.replaceChildren(card);
+  };
+  const buildSection = (title, emptyText, items, linkScanID, mode, newID, oldID) => {
+    const sec = el("section", "diffGroup");
+    sec.appendChild(el("h2", "groupTitle", title + " (" + items.length + ")"));
+    const wrap = el("div", "tableCard");
+    if (items.length === 0) {
+      wrap.appendChild(el("p", "emptyRow", emptyText));
+      sec.appendChild(wrap);
+      return sec;
+    }
+    const table = el("table", "list");
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    hr.append(
+      el("th", "narrow", "Severity"),
+      el("th", "wide", "Finding"),
+      el("th", "", "Target"),
+      el("th", "", mode === "fixed" ? "Why" : mode === "unchecked" ? "Reason" : "First seen")
+    );
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    const suffix = "?from=compare&scan=" + encodeURIComponent(newID) + "&with=" + encodeURIComponent(oldID);
+    items.forEach(item => {
+      const tr = el("tr", "rowLink");
+      const sev = String(item.severity || "info").toLowerCase();
+      const tdSev = document.createElement("td");
+      tdSev.appendChild(el("span", "badge " + badgeFor(sev), sev));
+
+      const tdTitle = document.createElement("td");
+      const link = document.createElement("a");
+      link.href = "/scans/" + encodeURIComponent(linkScanID) + "/vulns/" + encodeURIComponent(item.check_id) + suffix;
+      link.appendChild(el("strong", "", item.title || item.check_id));
+      tdTitle.appendChild(link);
+      if (item.kev) {
+        tdTitle.append(" ");
+        tdTitle.appendChild(el("span", "badge critical", "known exploited"));
+      }
+      tdTitle.appendChild(el("small", "mono", item.check_id));
+
+      const tdTarget = el("td", "mono", item.host + (item.port ? ":" + item.port : ""));
+      const tdExtra = document.createElement("td", mode === "fixed" || mode === "unchecked" ? "" : "mono small");
+      if (mode === "fixed" || mode === "unchecked") {
+        tdExtra.appendChild(el("span", "diffReason " + mode, item.reason || ""));
+      } else {
+        tdExtra.textContent = formatClock(item.first_seen);
+      }
+      tr.append(tdSev, tdTitle, tdTarget, tdExtra);
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    sec.appendChild(wrap);
+    return sec;
+  };
+
+  const runCompare = async () => {
+    let cur = newSel.value;
+    let old = oldSel.value;
+    if (!cur) return;
+    if (old && Number(old) === Number(cur)) {
+      showNotice("Pick two different scans to compare.");
+      return;
+    }
+    if (old && Number(old) > Number(cur)) {
+      [cur, old] = [old, cur];
+      newSel.value = cur;
+      oldSel.value = old;
+    }
+    if (runAgain) runAgain.dataset.id = cur;
+    const pageURL = "/scans/compare?scan=" + encodeURIComponent(cur) + (old ? "&with=" + encodeURIComponent(old) : "");
+    history.replaceState(null, "", pageURL);
+    const apiURL = "/api/scans/" + encodeURIComponent(cur) + "/diff" + (old ? "?with=" + encodeURIComponent(old) : "");
+    try {
+      const response = await fetch(apiURL);
+      if (response.status === 401) { location.href = "/login"; return; }
+      if (!response.ok) {
+        showNotice((await response.text()).trim() || "Could not compare these scans.");
+        return;
+      }
+      const d = await response.json();
+      const newID = String(d.new?.id || cur);
+      const oldID = String(d.old?.id || old);
+      const added = d.new_findings || [];
+      const fixed = d.fixed || [];
+      const open = d.still_open || [];
+      const unchecked = d.not_checked || [];
+      const notes = d.notes || [];
+
+      const frag = document.createDocumentFragment();
+      const summaryCard = el("div", "card compareSummaryCard");
+      const pair = el("div", "comparePair");
+      const info = document.createElement("div");
+      info.appendChild(el("span", "subtle small", "Comparing"));
+      const heading = el("p", "compareHeading");
+      const newLink = document.createElement("a");
+      newLink.href = "/scans/" + encodeURIComponent(newID);
+      newLink.append(el("strong", "", optionName(newSel, newID)), " ", el("span", "mono subtle", "#" + newID));
+      const oldLink = document.createElement("a");
+      oldLink.href = "/scans/" + encodeURIComponent(oldID);
+      oldLink.append(el("strong", "", optionName(oldSel, oldID)), " ", el("span", "mono subtle", "#" + oldID));
+      heading.append(newLink, " ", el("span", "subtle", "against"), " ", oldLink);
+      info.appendChild(heading);
+      const times = el("p", "small subtle");
+      times.append(el("span", "mono", formatClock(d.old?.started)), " → ", el("span", "mono", formatClock(d.new?.started)));
+      info.appendChild(times);
+
+      const pills = el("div", "comparePills");
+      pills.append(
+        el("span", "diffPill added", added.length + " new"),
+        el("span", "diffPill fixed", fixed.length + " fixed"),
+        el("span", "diffPill open", open.length + " still open")
+      );
+      if (unchecked.length > 0) pills.appendChild(el("span", "diffPill unchecked", unchecked.length + " not checked"));
+      pair.append(info, pills);
+      summaryCard.appendChild(pair);
+      frag.appendChild(summaryCard);
+
+      if (notes.length > 0) {
+        const warn = el("div", "card warnCard");
+        warn.setAttribute("role", "status");
+        warn.appendChild(el("h2", "", "Comparison notes"));
+        const ul = el("ul", "errorList");
+        notes.forEach(note => ul.appendChild(el("li", "", note)));
+        warn.appendChild(ul);
+        frag.appendChild(warn);
+      }
+
+      const sections = el("div", "diffSections");
+      sections.append(
+        buildSection("New findings", "No new findings since the earlier scan.", added, newID, "added", newID, oldID),
+        buildSection("Fixed", "Nothing was fixed between these scans.", fixed, oldID, "fixed", newID, oldID),
+        buildSection("Still open", "No findings stayed open between these scans.", open, newID, "open", newID, oldID)
+      );
+      if (unchecked.length > 0) {
+        sections.appendChild(buildSection("Not checked", "", unchecked, oldID, "unchecked", newID, oldID));
+      }
+      frag.appendChild(sections);
+      resultsEl.replaceChildren(frag);
+    } catch {
+      showNotice("Could not compare these scans.");
+    }
+  };
+
+  compareForm.addEventListener("submit", event => {
+    event.preventDefault();
+    runCompare();
+  });
+  newSel.addEventListener("change", runCompare);
+  oldSel.addEventListener("change", runCompare);
+}

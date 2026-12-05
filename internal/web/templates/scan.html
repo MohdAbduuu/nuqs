@@ -1,5 +1,5 @@
 <!-- One scan: hosts and vulnerabilities tabs, with scan details and the severity ring on the side. -->
-{{define "actions"}}{{with .Data}}{{if eq .Status "running"}}<button type="button" id="stopScan" aria-keyshortcuts="Escape" title="Stop scan (Esc)" data-id="{{.ID}}">Stop</button>{{else}}{{if .Report}}<details class="exportMenu"><summary>Export</summary><div><a href="/api/scans/{{.ID}}/report" download>JSON</a><a href="/api/scans/{{.ID}}/report/html" download>HTML</a><a href="/scans/{{.ID}}/report/print" target="_blank" rel="noopener">PDF</a><a href="/api/scans/{{.ID}}/report/csv" download>CSV</a></div></details>{{end}}{{if .CanDelete}}<button type="button" id="deleteScan" class="dangerButton" data-id="{{.ID}}">Delete</button>{{end}}{{end}}<a class="button primary" href="/scans/new">New scan</a>{{end}}{{end}}
+{{define "actions"}}{{with .Data}}{{if eq .Status "running"}}<button type="button" id="stopScan" aria-keyshortcuts="Escape" title="Stop scan (Esc)" data-id="{{.ID}}">Stop</button>{{else}}<button type="button" id="runAgain" data-id="{{.ID}}">Run again</button>{{if .CanCompare}}<a class="button" href="/scans/compare?scan={{.ID}}">Compare</a>{{end}}{{if .Report}}<details class="exportMenu"><summary>Export</summary><div><a href="/api/scans/{{.ID}}/report" download>JSON</a><a href="/api/scans/{{.ID}}/report/html" download>HTML</a><a href="/scans/{{.ID}}/report/print" target="_blank" rel="noopener">PDF</a><a href="/api/scans/{{.ID}}/report/csv" download>CSV</a></div></details>{{end}}{{if .CanDelete}}<button type="button" id="deleteScan" class="dangerButton" data-id="{{.ID}}">Delete</button>{{end}}{{end}}<a class="button primary" href="/scans/new">New scan</a>{{end}}{{end}}
 {{define "content"}}{{with .Data}}
 <section class="page" {{if eq .Status "running"}}data-watch="{{.ID}}"{{end}}>
   <div class="pageHead">
@@ -7,6 +7,23 @@
     {{if .Description}}<p>{{.Description}}</p>{{end}}
     <p class="bigStatus"><span class="statusPill {{.Class}}" id="statusLabel">{{.Label}}</span></p>
   </div>
+  <p class="formError" id="runAgainError" role="alert" hidden></p>
+  {{with .SinceLast}}
+  <div class="card sinceLastCard">
+    <div class="sinceLastRow">
+      <div>
+        <span class="subtle small">Since <a href="/scans/{{.OldID}}">{{.OldName}} <span class="mono">#{{.OldID}}</span></a></span>
+        <div class="comparePills">
+          <span class="diffPill added">{{.Added}} new</span>
+          <span class="diffPill fixed">{{.Fixed}} fixed</span>
+          <span class="diffPill open">{{.Open}} still open</span>
+          {{if .NotChecked}}<span class="diffPill unchecked">{{.NotChecked}} not checked</span>{{end}}
+        </div>
+      </div>
+      <a class="button" href="{{.CompareURL}}">View diff</a>
+    </div>
+  </div>
+  {{end}}
 
   {{if eq .Status "running"}}
   <dialog id="stopScanDialog" aria-labelledby="stopScanTitle" aria-describedby="stopScanDescription">

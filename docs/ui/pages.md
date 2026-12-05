@@ -23,9 +23,18 @@ Wireframes for each page are made in W1 and saved in `docs/ui/wireframes/`.
 
 The home page, like the scan list in other scanners:
 
-- Every scan: name, targets, type, status with the real time it took, and findings by severity, sortable by any column (**Name**, **Type**, **Status**, **Results**, and **Started**, newest first by default)
-- A **New scan** button in the toolbar
+- Every saved scan (history, newest first by default): name, targets, type, status with the real time it took, and findings by severity, sortable by any column (**Name**, **Type**, **Status**, **Results**, and **Started**)
+- A **Compare** button (when at least two scans exist) and a **New scan** button in the toolbar
 - With no scans yet, a **Scan 127.0.0.1** button that just starts one
+
+### Compare scans
+
+Pick any two saved scans — or compare a scan with the **last scan of the same targets** — at `/scans/compare`:
+
+- Uses `GET /api/scans/{id}/diff?with=<id>` and shows warning notes when the comparison is less certain (stopped/failed scan or different targets/ports)
+- Groups findings into **New**, **Fixed** (with the reason: "port no longer open" or "check no longer finds it"), **Still open**, and **Not checked** (host down or check error)
+- Every finding links directly to its detail page with its **Timeline across scans**
+- Includes a **Run again** button to start a new scan with the same settings
 
 ### New scan (W2)
 
@@ -52,7 +61,7 @@ The main screen. Three tabs:
 - **By host:** each host, its open ports and its findings
 - **All findings:** a plain table you can sort and filter by severity, host, check and confidence
 
-A short **since last scan** line at the top: "2 new, 3 fixed, 10 still open".
+A short **since last scan** card at the top ("2 new, 3 fixed, 10 still open") links straight to **Compare**, and the toolbar includes **Run again** (starts a new scan with the same settings) and **Compare**.
 
 Finished scans can be exported as JSON, a self-contained printable HTML report,
 PDF or spreadsheet-ready CSV. Admins and the user who started a scan can remove

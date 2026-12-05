@@ -1,4 +1,4 @@
-// The /api/scans endpoints: start a scan in the background, list scans, follow one live, stop it, delete it and compare it with an older one, plus retro-scan.
+// The /api/scans endpoints: start or rerun a scan in the background, list scans, follow one live, stop it, delete it and compare it with an older one, plus retro-scan.
 
 package api
 
@@ -56,6 +56,7 @@ func (h *Handler) registerScans(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/scans/{id}/report/{format}", h.downloadReport)
 	mux.HandleFunc("GET /api/scans/{id}/events", h.scanEvents)
 	mux.HandleFunc("POST /api/scans/{id}/stop", h.stopScan)
+	mux.HandleFunc("POST /api/scans/{id}/rerun", h.rerunScan)
 	mux.HandleFunc("GET /api/scans/{id}/diff", h.diffScan)
 	mux.HandleFunc("POST /api/cves/rematch", h.rematchCVEs)
 }
@@ -119,6 +120,40 @@ func (h *Handler) startScan(w http.ResponseWriter, r *http.Request) {
 	s, err := h.Scans.Start(in)
 	var ve *tools.ValidationError
 	switch {
+	case errors.As(err, &ve):
+		http.Error(w, ve.Message, http.StatusBadRequest)
+		return
+	case errors.Is(err, tools.ErrBusy):
+		http.Error(w, "A scan is already running. Wait for it to finish or stop it first.", http.StatusConflict)
+		return
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Location", "/scans/"+s.ID)
+	writeJSON(w, http.StatusCreated, Summarize(s))
+}
+
+func (h *Handler) rerunScan(w http.ResponseWriter, r *http.Request) {
+	if !h.sameOrigin(r) {
+		http.Error(w, "Open the scan page on this server.", http.StatusForbidden)
+		return
+	}
+	var startedBy string
+	if h.Auth != nil {
+		p, ok := auth.PrincipalFromContext(r.Context())
+		if !ok {
+			http.Error(w, auth.ErrUnauthorized.Error(), http.StatusUnauthorized)
+			return
+		}
+		startedBy = p.Username
+	}
+	s, err := h.Scans.Rerun(r.PathValue("id"), startedBy)
+	var ve *tools.ValidationError
+	switch {
+	case errors.Is(err, tools.ErrNotFound):
+		http.Error(w, "No scan with that ID.", http.StatusNotFound)
+		return
 	case errors.As(err, &ve):
 		http.Error(w, ve.Message, http.StatusBadRequest)
 		return

@@ -464,3 +464,62 @@ func TestKeepSavedPrunesOldestScans(t *testing.T) {
 		}
 	})
 }
+
+func TestHistoryReturnsAllSavedScans(t *testing.T) {
+	st := openStore(t, t.TempDir())
+	m := &Scans{Service: newTestService(&fakeRunner{xml: []byte(telnetXML)}), Store: st, Keep: 2, KeepSaved: 0}
+	for i := range 4 {
+		s, err := m.Start(NewScan{Name: "scan-" + strconv.Itoa(i+1), Kind: "quick", Settings: ScanRequest{Target: "127.0.0.1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, m, s.ID, finished)
+	}
+	if len(m.List()) != 2 {
+		t.Fatalf("List should be capped by Keep=2, got %d", len(m.List()))
+	}
+	hist := m.History()
+	if len(hist) != 4 {
+		t.Fatalf("History should return all 4 saved scans, got %d", len(hist))
+	}
+	if hist[0].Name != "scan-4" || hist[3].Name != "scan-1" {
+		t.Errorf("History order wrong: first=%q last=%q", hist[0].Name, hist[3].Name)
+	}
+	if hist[3].Findings[model.Medium] != 1 {
+		t.Errorf("older scan finding counts missing: %+v", hist[3].Findings)
+	}
+}
+
+func TestRerunKeepsTargetsAndPorts(t *testing.T) {
+	st := openStore(t, t.TempDir())
+	m := &Scans{Service: newTestService(&fakeRunner{xml: []byte(telnetXML)}), Store: st}
+
+	orig, err := m.Start(NewScan{
+		Name:        "Lab telnet",
+		Description: "Before fix",
+		Kind:        "custom",
+		StartedBy:   "alice",
+		Settings:    ScanRequest{Target: "127.0.0.1", Ports: "22,23,80", Discovery: "off"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, m, orig.ID, finished)
+
+	again, err := m.Rerun(orig.ID, "bob")
+	if err != nil {
+		t.Fatalf("Rerun: %v", err)
+	}
+	done := waitFor(t, m, again.ID, finished)
+	if done.ID == orig.ID {
+		t.Fatal("Rerun should create a new scan ID")
+	}
+	if done.Name != orig.Name || done.Description != orig.Description || done.Kind != "custom" ||
+		done.Settings.Ports != "22,23,80" || done.Settings.Discovery != "off" || done.StartedBy != "bob" ||
+		len(done.Targets) != 1 || done.Targets[0] != "127.0.0.1" {
+		t.Errorf("Rerun changed settings: orig=%+v done=%+v", orig, done)
+	}
+	if _, err := m.Rerun("999", "bob"); err != ErrNotFound {
+		t.Errorf("Rerun missing: got %v, want ErrNotFound", err)
+	}
+}

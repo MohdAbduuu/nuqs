@@ -43,7 +43,7 @@ var severityLevels = []string{"critical", "high", "medium", "low", "info"}
 const cspPolicy = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 
 // pages are the full workspace pages, each filling the "content" block of layout.html.
-var pages = []string{"scans.html", "new.html", "settings.html", "scan.html", "host.html", "finding.html", "checks.html", "check.html", "cves.html", "data.html", "users.html", "assets.html", "asset.html"}
+var pages = []string{"scans.html", "compare.html", "new.html", "settings.html", "scan.html", "host.html", "finding.html", "checks.html", "check.html", "cves.html", "data.html", "users.html", "assets.html", "asset.html"}
 
 // authPages are standalone screens rendered without workspace chrome.
 var authPages = []string{"setup.html", "login.html", "reset_password.html"}
@@ -161,6 +161,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		http.Redirect(w, r, "/scans", http.StatusFound)
 	})
 	mux.HandleFunc("GET /scans", h.scansPage)
+	mux.HandleFunc("GET /scans/compare", h.comparePage)
 	mux.HandleFunc("GET /scans/new", h.newPage)
 	mux.HandleFunc("GET /scans/new/{kind}", h.settingsPage)
 	mux.HandleFunc("GET /scans/{id}", h.scanPage)
@@ -304,9 +305,10 @@ func writeHTML(w http.ResponseWriter, body []byte) {
 
 type scanRow struct {
 	tools.Scan
-	Label  string // "Finished in 0.2s", "Scanning", "Stopped" and so on
-	Class  string // CSS class for the status dot
-	Counts sevCounts
+	Label     string // "Finished in 0.2s", "Scanning", "Stopped" and so on
+	Class     string // CSS class for the status dot
+	Counts    sevCounts
+	HostCount int
 }
 
 type scanSortCol struct {
@@ -320,6 +322,7 @@ type scanSortCol struct {
 type scansData struct {
 	Rows            []scanRow
 	Running         string // ID of the running scan, if any
+	CanCompare      bool
 	Sort            string
 	Dir             string
 	Cols            []scanSortCol
@@ -432,12 +435,12 @@ func compareScanResults(a, b scanRow) int {
 	if b.Status == tools.ScanRunning {
 		hasB = 0
 	}
-	hostsA, hostsB := -1, -1
-	if a.Report != nil {
-		hostsA = len(a.Report.Hosts)
+	hostsA, hostsB := a.HostCount, b.HostCount
+	if a.Status == tools.ScanRunning {
+		hostsA = -1
 	}
-	if b.Report != nil {
-		hostsB = len(b.Report.Hosts)
+	if b.Status == tools.ScanRunning {
+		hostsB = -1
 	}
 	return cmp.Or(
 		cmp.Compare(hasA, hasB),
@@ -467,12 +470,30 @@ func (h *Handler) scansPage(w http.ResponseWriter, r *http.Request) {
 		Cols:            buildScanSortCols(sortCol, sortDir),
 		SuggestedTarget: suggestedTarget(h.Service.AllowedScope),
 	}
-	for _, s := range h.Scans.List() {
+	finished := 0
+	for _, entry := range h.Scans.History() {
+		s := entry.Scan
 		if s.Status == tools.ScanRunning {
 			data.Running = s.ID
+		} else {
+			finished++
 		}
-		data.Rows = append(data.Rows, scanRow{Scan: s, Label: statusLabel(s), Class: statusClass(s), Counts: countOf(s.Report)})
+		counts := sevCounts{
+			Critical: entry.Findings[model.Critical],
+			High:     entry.Findings[model.High],
+			Medium:   entry.Findings[model.Medium],
+			Low:      entry.Findings[model.Low],
+			Info:     entry.Findings[model.Info],
+		}
+		data.Rows = append(data.Rows, scanRow{
+			Scan:      s,
+			Label:     statusLabel(s),
+			Class:     statusClass(s),
+			Counts:    counts,
+			HostCount: entry.Hosts,
+		})
 	}
+	data.CanCompare = h.Scans.Store != nil && finished >= 2
 	sortScanRows(data.Rows, sortCol, sortDir)
 	h.render(w, r, "scans.html", page{Title: "Scans", Nav: "scans", Crumbs: []crumb{{Label: "Scans"}}, Data: data})
 }
@@ -854,6 +875,8 @@ type scanData struct {
 	Label      string
 	Class      string
 	CanDelete  bool
+	CanCompare bool
+	SinceLast  *sinceLastSummary
 	Counts     sevCounts
 	Donut      template.CSS
 	Hosts      []hostRow
@@ -885,7 +908,16 @@ func (h *Handler) scanPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data := scanData{Scan: s, Tab: "hosts", Label: statusLabel(s), Class: statusClass(s), CanDelete: h.canDeleteScan(r, s), Counts: countOf(s.Report)}
+	data := scanData{
+		Scan:       s,
+		Tab:        "hosts",
+		Label:      statusLabel(s),
+		Class:      statusClass(s),
+		CanDelete:  h.canDeleteScan(r, s),
+		CanCompare: h.Scans.Store != nil && s.Status != tools.ScanRunning && s.Report != nil,
+		SinceLast:  h.sinceLast(s),
+		Counts:     countOf(s.Report),
+	}
 	query := r.URL.Query()
 	if query.Get("tab") == "vulns" {
 		data.Tab = "vulns"
@@ -1163,8 +1195,24 @@ func (h *Handler) findingPage(w http.ResponseWriter, r *http.Request) {
 	if filters.Active() {
 		back += "&" + strings.TrimPrefix(filters.DetailQuery(), "?")
 	}
-	if r.URL.Query().Get("from") == "fixes" {
+	backLabel := s.Name
+	switch r.URL.Query().Get("from") {
+	case "fixes":
 		back = "/scans/" + s.ID + "?tab=fixes"
+	case "compare":
+		backLabel = "Compare"
+		cq := url.Values{}
+		if v := strings.TrimSpace(r.URL.Query().Get("scan")); v != "" {
+			cq.Set("scan", v)
+		}
+		if v := strings.TrimSpace(r.URL.Query().Get("with")); v != "" {
+			cq.Set("with", v)
+		}
+		if len(cq) > 0 {
+			back = "/scans/compare?" + cq.Encode()
+		} else {
+			back = "/scans/compare"
+		}
 	}
 	if c, ok := h.Service.CheckByID(id); ok {
 		data.HasCheck = true
@@ -1179,7 +1227,7 @@ func (h *Handler) findingPage(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(w, r, "finding.html", page{
 		Title: data.Title, Nav: "scans",
-		Crumbs: []crumb{{Label: "Scans", Href: "/scans"}, {Label: s.Name, Href: back}, {Label: data.Title}},
+		Crumbs: []crumb{{Label: "Scans", Href: "/scans"}, {Label: backLabel, Href: back}, {Label: data.Title}},
 		Data:   data,
 	})
 }

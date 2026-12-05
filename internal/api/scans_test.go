@@ -222,6 +222,61 @@ func TestDeleteScanEndpoint(t *testing.T) {
 	}
 }
 
+func TestRerunScanAPI(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	runner := &slowRunner{release: make(chan struct{})}
+	h := newScansHandler(t, runner)
+	h.Scans.Store = st
+
+	// Cross-origin rerun is rejected.
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9002/api/scans/1/rerun", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin rerun: got %d, want 403", rec.Code)
+	}
+
+	// Unknown scan returns 404.
+	if w := do(h, http.MethodPost, "/api/scans/99/rerun", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("rerun missing: got %d, want 404", w.Code)
+	}
+
+	// Start scan with custom ports; while running, rerun returns 409 Conflict.
+	w := do(h, http.MethodPost, "/api/scans", `{"name":"Lab","kind":"custom","settings":{"target":"127.0.0.1","ports":"23,80"}}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, http.MethodPost, "/api/scans/1/rerun", ""); w.Code != http.StatusConflict {
+		t.Fatalf("rerun while busy: got %d, want 409", w.Code)
+	}
+	close(runner.release)
+	waitDone(t, h, "1")
+
+	// Rerun finishes and keeps the exact same targets and ports.
+	w = do(h, http.MethodPost, "/api/scans/1/rerun", "")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("rerun: got %d, want 201 (%s)", w.Code, w.Body)
+	}
+	if loc := w.Header().Get("Location"); loc != "/scans/2" {
+		t.Fatalf("Location = %q, want /scans/2", loc)
+	}
+	waitDone(t, h, "2")
+	w = do(h, http.MethodGet, "/api/scans/2", "")
+	var got tools.Scan
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("get rerun scan: %d %s", w.Code, w.Body)
+	}
+	if got.Name != "Lab" || got.Settings.Ports != "23,80" || len(got.Targets) != 1 || got.Targets[0] != "127.0.0.1" {
+		t.Errorf("rerun settings mismatch: %+v", got)
+	}
+}
+
 func TestScanEventsStream(t *testing.T) {
 	runner := &slowRunner{release: make(chan struct{})}
 	h := newScansHandler(t, runner)

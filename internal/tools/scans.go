@@ -438,6 +438,126 @@ func (m *Scans) List() []Scan {
 	return out
 }
 
+// HistoryEntry is one scan for the history list, carrying severity counts and
+// host count without loading every older report into memory.
+type HistoryEntry struct {
+	Scan
+	Hosts    int
+	Findings [5]int // counts indexed by model.Severity
+}
+
+// History returns every saved scan newest first, plus any running scan in
+// memory. Unlike List, it is not capped by the in-memory Keep limit.
+func (m *Scans) History() []HistoryEntry {
+	if m.Store == nil {
+		list := m.List()
+		out := make([]HistoryEntry, len(list))
+		for i, s := range list {
+			out[i] = historyFromScan(s)
+		}
+		return out
+	}
+	runs, err := m.Store.Runs(0)
+	if err != nil {
+		list := m.List()
+		out := make([]HistoryEntry, len(list))
+		for i, s := range list {
+			out[i] = historyFromScan(s)
+		}
+		return out
+	}
+	m.mu.Lock()
+	mem := make(map[string]Scan, len(m.list))
+	var running []Scan
+	for _, e := range m.list {
+		snap := e.snapshot()
+		mem[snap.ID] = snap
+		if snap.Status == ScanRunning {
+			running = append(running, snap)
+		}
+	}
+	m.mu.Unlock()
+
+	out := make([]HistoryEntry, 0, len(runs)+len(running))
+	seen := make(map[string]bool, len(running))
+	for _, s := range running {
+		out = append(out, historyFromScan(s))
+		seen[s.ID] = true
+	}
+	for _, sum := range runs {
+		id := strconv.FormatInt(sum.ID, 10)
+		if seen[id] {
+			continue
+		}
+		if s, ok := mem[id]; ok {
+			out = append(out, historyFromScan(s))
+			continue
+		}
+		s := Scan{
+			ID:        id,
+			Name:      sum.Name,
+			Kind:      sum.Kind,
+			StartedBy: sum.StartedBy,
+			Targets:   sum.Targets,
+			Status:    ScanStatus(sum.Status),
+			Started:   sum.Started,
+			Finished:  sum.Finished,
+		}
+		if s.Kind == "discover" {
+			s.Settings.PingOnly = true
+		}
+		out = append(out, HistoryEntry{
+			Scan:     s,
+			Hosts:    sum.Hosts,
+			Findings: sum.Findings,
+		})
+	}
+	return out
+}
+
+func historyFromScan(s Scan) HistoryEntry {
+	entry := HistoryEntry{Scan: s}
+	if s.Report != nil {
+		entry.Hosts = len(s.Report.Hosts)
+		for _, f := range s.Report.Findings {
+			if int(f.Severity) >= 0 && int(f.Severity) < len(entry.Findings) {
+				entry.Findings[f.Severity]++
+			}
+		}
+	}
+	return entry
+}
+
+// Rerun starts a new scan with the same name, description, type and settings
+// as an existing scan.
+func (m *Scans) Rerun(id, startedBy string) (Scan, error) {
+	old, ok := m.Get(id)
+	if !ok {
+		return Scan{}, ErrNotFound
+	}
+	req := old.Settings
+	if strings.TrimSpace(req.Target) == "" {
+		req.Target = strings.Join(old.Targets, ", ")
+	}
+	kind := old.Kind
+	switch kind {
+	case "discover", "quick", "full", "custom":
+	default:
+		if req.PingOnly {
+			kind = "discover"
+		} else {
+			kind = "custom"
+		}
+	}
+	return m.Start(NewScan{
+		Name:        old.Name,
+		Description: old.Description,
+		Kind:        kind,
+		Settings:    req,
+		StartedBy:   startedBy,
+	})
+}
+
 // Get returns one scan.
 func (m *Scans) Get(id string) (Scan, bool) {
 	_ = m.sync()
