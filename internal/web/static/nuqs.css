@@ -371,13 +371,22 @@ dialog .formError {margin-top:10px}
 .tlStatus.not_checked::before,.tlStatus.not_found::before {background:var(--sub)}
 
 /* Scan comparison and "since last scan" summary. */
-.compareFields {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:end}
-.compareFields button {height:32px}
+.compareFields {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:14px;align-items:end}
+.compareArrow {color:var(--sub);font-size:16px;height:32px;display:grid;place-items:center;padding:0 2px}
 #compareResults {display:grid;gap:16px}
-.comparePair,.sinceLastRow {display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
-.compareHeading {font-size:15px;margin:2px 0}
-.compareHeading a {text-decoration:none}
-.compareHeading a:hover {text-decoration:underline;text-underline-offset:3px}
+.compareMeta {display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;padding:0 2px}
+.compareMeta a {text-decoration:none}
+.compareMeta a:hover {text-decoration:underline;text-underline-offset:3px}
+.compareStats {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.statTile {height:auto;padding:14px 16px;border-radius:var(--radius);border:.5px solid var(--line);background:var(--panel);box-shadow:var(--shadow);display:grid;gap:2px;justify-items:start;text-align:left;transition:border-color .12s,background-color .12s}
+.statTile strong {font:650 24px/1.15 var(--mono)}
+.statTile span {font-size:12px;color:var(--sub);font-weight:500}
+.statTile.added strong {color:var(--critical)}
+.statTile.fixed strong {color:var(--ok)}
+.statTile.open strong {color:var(--medium)}
+.statTile.unchecked strong {color:var(--sub)}
+.statTile.zero strong {color:var(--sub);opacity:.65}
+.statTile.active {border-color:var(--accent);background:var(--selected)}
 .comparePills {display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .diffPill {display:inline-flex;align-items:center;font:600 12px/1.6 var(--mono);padding:2px 9px;border-radius:999px;border:.5px solid var(--line);color:var(--sub)}
 .diffPill.added {color:var(--critical);border-color:color-mix(in srgb,var(--critical) 45%,var(--line));background:color-mix(in srgb,var(--critical) 10%,transparent)}
@@ -386,11 +395,18 @@ dialog .formError {margin-top:10px}
 .diffPill.unchecked {color:var(--sub)}
 .diffSections {display:grid;gap:16px}
 .diffGroup {display:grid;gap:8px}
+.diffGroupTitle {display:flex;align-items:center;gap:7px}
+.diffGroupTitle .dot {width:8px;height:8px;border-radius:50%;display:inline-block}
+.diffGroupTitle .dot.added {background:var(--critical)}
+.diffGroupTitle .dot.fixed {background:var(--ok)}
+.diffGroupTitle .dot.open {background:var(--medium)}
+.diffGroupTitle .dot.unchecked {background:var(--sub)}
 .diffReason {display:inline-flex;align-items:center;font-size:12px;font-weight:500;padding:2px 8px;border-radius:6px}
 .diffReason.fixed {color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent)}
 .diffReason.unchecked {color:var(--medium);background:color-mix(in srgb,var(--medium) 12%,transparent)}
-.sinceLastCard {padding:14px 18px}
-@media(max-width:740px){.compareFields {grid-template-columns:1fr}}
+.sinceLastCard {padding:12px 16px}
+.sinceLastRow {display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+@media(max-width:740px){.compareFields {grid-template-columns:1fr}.compareArrow {display:none}.compareStats {grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 /* CVE library. */
 .checkToggle {display:flex;align-items:center;gap:6px;font-size:13px;color:var(--sub);height:36px}

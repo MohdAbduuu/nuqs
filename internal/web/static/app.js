@@ -570,21 +570,36 @@ if (compareForm) {
     card.appendChild(el("p", "subtle", msg));
     resultsEl.replaceChildren(card);
   };
-  const buildSection = (title, emptyText, items, linkScanID, mode, newID, oldID) => {
+
+  // Clicking a stat tile filters the diff sections below; clicking again shows all.
+  resultsEl.addEventListener("click", event => {
+    const tile = event.target.closest(".statTile");
+    if (!tile) return;
+    const key = tile.dataset.filter;
+    const wasActive = tile.getAttribute("aria-pressed") === "true";
+    resultsEl.querySelectorAll(".statTile").forEach(t => {
+      t.setAttribute("aria-pressed", String(!wasActive && t === tile));
+      t.classList.toggle("active", !wasActive && t === tile);
+    });
+    resultsEl.querySelectorAll(".diffGroup").forEach(sec => {
+      sec.hidden = !wasActive && sec.dataset.group !== key;
+    });
+  });
+
+  const buildSection = (title, items, linkScanID, mode, newID, oldID) => {
     const sec = el("section", "diffGroup");
-    sec.appendChild(el("h2", "groupTitle", title + " (" + items.length + ")"));
+    sec.dataset.group = mode;
+    const h2 = el("h2", "groupTitle diffGroupTitle");
+    h2.append(el("i", "dot " + mode), title + " (" + items.length + ")");
+    sec.appendChild(h2);
+
     const wrap = el("div", "tableCard");
-    if (items.length === 0) {
-      wrap.appendChild(el("p", "emptyRow", emptyText));
-      sec.appendChild(wrap);
-      return sec;
-    }
     const table = el("table", "list");
     const thead = document.createElement("thead");
     const hr = document.createElement("tr");
     hr.append(
       el("th", "narrow", "Severity"),
-      el("th", "wide", "Finding"),
+      el("th", "wide", "Vulnerability"),
       el("th", "", "Target"),
       el("th", "", mode === "fixed" ? "Why" : mode === "unchecked" ? "Reason" : "First seen")
     );
@@ -626,6 +641,15 @@ if (compareForm) {
     return sec;
   };
 
+  const buildStat = (mode, count, label) => {
+    const btn = el("button", "statTile " + mode + (count === 0 ? " zero" : ""));
+    btn.type = "button";
+    btn.dataset.filter = mode;
+    btn.setAttribute("aria-pressed", "false");
+    btn.append(el("strong", "", String(count)), el("span", "", count + " " + label));
+    return btn;
+  };
+
   const runCompare = async () => {
     let cur = newSel.value;
     let old = oldSel.value;
@@ -660,33 +684,30 @@ if (compareForm) {
       const notes = d.notes || [];
 
       const frag = document.createDocumentFragment();
-      const summaryCard = el("div", "card compareSummaryCard");
-      const pair = el("div", "comparePair");
-      const info = document.createElement("div");
-      info.appendChild(el("span", "subtle small", "Comparing"));
-      const heading = el("p", "compareHeading");
-      const newLink = document.createElement("a");
-      newLink.href = "/scans/" + encodeURIComponent(newID);
-      newLink.append(el("strong", "", optionName(newSel, newID)), " ", el("span", "mono subtle", "#" + newID));
+      const meta = el("div", "compareMeta");
       const oldLink = document.createElement("a");
       oldLink.href = "/scans/" + encodeURIComponent(oldID);
       oldLink.append(el("strong", "", optionName(oldSel, oldID)), " ", el("span", "mono subtle", "#" + oldID));
-      heading.append(newLink, " ", el("span", "subtle", "against"), " ", oldLink);
-      info.appendChild(heading);
-      const times = el("p", "small subtle");
-      times.append(el("span", "mono", formatClock(d.old?.started)), " → ", el("span", "mono", formatClock(d.new?.started)));
-      info.appendChild(times);
-
-      const pills = el("div", "comparePills");
-      pills.append(
-        el("span", "diffPill added", added.length + " new"),
-        el("span", "diffPill fixed", fixed.length + " fixed"),
-        el("span", "diffPill open", open.length + " still open")
+      const newLink = document.createElement("a");
+      newLink.href = "/scans/" + encodeURIComponent(newID);
+      newLink.append(el("strong", "", optionName(newSel, newID)), " ", el("span", "mono subtle", "#" + newID));
+      meta.append(
+        oldLink, el("span", "mono subtle", formatClock(d.old?.started)),
+        el("span", "subtle", "→"),
+        newLink, el("span", "mono subtle", formatClock(d.new?.started))
       );
-      if (unchecked.length > 0) pills.appendChild(el("span", "diffPill unchecked", unchecked.length + " not checked"));
-      pair.append(info, pills);
-      summaryCard.appendChild(pair);
-      frag.appendChild(summaryCard);
+      frag.appendChild(meta);
+
+      const stats = el("div", "compareStats");
+      stats.setAttribute("role", "group");
+      stats.setAttribute("aria-label", "Filter by change type");
+      stats.append(
+        buildStat("added", added.length, "new"),
+        buildStat("fixed", fixed.length, "fixed"),
+        buildStat("open", open.length, "still open"),
+        buildStat("unchecked", unchecked.length, "not checked")
+      );
+      frag.appendChild(stats);
 
       if (notes.length > 0) {
         const warn = el("div", "card warnCard");
@@ -699,13 +720,15 @@ if (compareForm) {
       }
 
       const sections = el("div", "diffSections");
-      sections.append(
-        buildSection("New findings", "No new findings since the earlier scan.", added, newID, "added", newID, oldID),
-        buildSection("Fixed", "Nothing was fixed between these scans.", fixed, oldID, "fixed", newID, oldID),
-        buildSection("Still open", "No findings stayed open between these scans.", open, newID, "open", newID, oldID)
-      );
-      if (unchecked.length > 0) {
-        sections.appendChild(buildSection("Not checked", "", unchecked, oldID, "unchecked", newID, oldID));
+      if (added.length + fixed.length + open.length + unchecked.length === 0) {
+        const empty = el("div", "card");
+        empty.appendChild(el("p", "subtle", "Both scans came back clean — nothing found in either scan."));
+        sections.appendChild(empty);
+      } else {
+        if (added.length > 0) sections.appendChild(buildSection("New findings", added, newID, "added", newID, oldID));
+        if (fixed.length > 0) sections.appendChild(buildSection("Fixed", fixed, oldID, "fixed", newID, oldID));
+        if (open.length > 0) sections.appendChild(buildSection("Still open", open, newID, "open", newID, oldID));
+        if (unchecked.length > 0) sections.appendChild(buildSection("Not checked", unchecked, oldID, "unchecked", newID, oldID));
       }
       frag.appendChild(sections);
       resultsEl.replaceChildren(frag);
